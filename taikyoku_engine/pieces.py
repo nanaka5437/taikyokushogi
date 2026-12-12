@@ -411,7 +411,7 @@ PIECE_DEFS = [
     ('+DTU', 'Divine Turtle', 'KfrBbB', None),
     ('+EKI', 'Elephant King', 'R2B', None),       # same as CD
     ('+FBR', 'Free Bear', 'KfrBbB', None),        # same move as DTU? -- actually different
-    ('+FBI', 'Free Boar', 'WfsRfB', None),
+    ('+FB', 'Free Boar', 'WfsRfB', None),
     ('+FCK', 'Free Chicken', 'fFsWfR', None),     # custom
     ('+FCR', 'Flying Crocodile', None, None),     # range capture: bB2fB3((cRcdR)-R)
     ('+FDG', 'Free Dog', 'FsR2vRfB', None),      # same as FP
@@ -559,7 +559,7 @@ MOVEMENTS['CA'] = _make_move(  # Capricorn
 )
 MOVEMENTS['PC'] = _make_move(  # Peacock - hook on forward diagonals + limited back diag
     slides=[(SE, 2), (SW, 2), (NE, 0), (NW, 0)],
-    hook='diag'  # hook only on forward diagonals
+    hook='fdiag'  # hook only on forward diagonals
 )
 
 # Lion / Area movers
@@ -685,8 +685,7 @@ MOVEMENTS['FE'] = _make_move(  # Free Eagle: Q + all jumps
     jumps=[(-2, 0), (0, 2), (2, 0), (0, -2),    # D
            (-2, 2), (2, 2), (2, -2), (-2, -2),   # A
            (-3, 0), (0, 3), (3, 0), (0, -3),     # H
-           (-3, 3), (3, 3), (3, -3), (-3, -3),    # G
-           (-4, 4)],                                # f(4,4) approx
+           (-3, 3), (3, 3), (3, -3), (-3, -3)],    # G
     igui=True
 )
 
@@ -749,7 +748,7 @@ MOVEMENTS['LL'] = _make_move(  # Little Turtle: vQsR2vD
 )
 
 MOVEMENTS['GT'] = _make_move(  # Great Turtle: similar to Little Turtle but stronger
-    slides=[(d, 0) for d in ALL_DIRS] + [(E, 2), (W, 2)],
+    slides=[(d, 0) for d in ALL_DIRS],
     jumps=[(-2, 0), (2, 0)]
 )
 
@@ -769,12 +768,7 @@ MOVEMENTS['+HTK'] = _make_move(  # Heavenly Tetrarch King: QDA(D-R)(A-B)
            (-2, 2), (2, 2), (2, -2), (-2, -2)]
 )
 
-MOVEMENTS['+KTE'] = _make_move(  # King of Teachings: HG(H-R)(G-B)
-    slides=[],  # Complex jump-slide
-    jumps=[(-3, 0), (0, 3), (3, 0), (0, -3),
-           (-3, 3), (3, 3), (3, -3), (-3, -3)]
-)
-# King of Teachings can also range after jumping - approximate as Q + jumps
+# King of Teachings: HG(H-R)(G-B) — approximated as Q + jumps
 MOVEMENTS['+KTE'] = _make_move(
     slides=[(d, 0) for d in ALL_DIRS],
     jumps=[(-3, 0), (0, 3), (3, 0), (0, -3),
@@ -892,7 +886,7 @@ for abbrev in _ALL_ABBREVS:
 
 PIECE_RANK['K'] = RANK_ROYAL
 PIECE_RANK['CP'] = RANK_ROYAL
-PIECE_RANK['+BEY'] = RANK_ROYAL   # Bear's Eyes promotes from Crown Prince -> still royal? No.
+PIECE_RANK['+BEY'] = RANK_NORMAL  # Bear's Eyes promotes from Fierce Wolf, not royal
 PIECE_RANK['GG'] = RANK_GREAT
 PIECE_RANK['VG'] = RANK_VICE
 PIECE_RANK['RO'] = RANK_RANGE_CAP

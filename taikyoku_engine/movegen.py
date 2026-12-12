@@ -24,6 +24,8 @@ def generate_pseudo_legal_moves(board: TaikyokuBoard):
         if movement is None:
             continue
 
+        start_idx = len(moves)
+
         # Standard slides (step and range moves)
         _gen_slides(board, r, c, piece, color, movement, moves)
 
@@ -45,6 +47,19 @@ def generate_pseudo_legal_moves(board: TaikyokuBoard):
         # Igui
         if movement.get('igui'):
             _gen_igui(board, r, c, piece, color, moves)
+
+        # Deduplicate overlapping moves for hook, area, or slide+jump pieces
+        if (movement.get('hook') or movement.get('area', 0) > 0
+                or (movement.get('slides') and movement.get('jumps'))):
+            seen = set()
+            deduped = []
+            for m in moves[start_idx:]:
+                key = (m.to_sq, m.promotion, m.is_igui, m.mid_sq,
+                       len(m.range_captures) if m.range_captures else 0)
+                if key not in seen:
+                    seen.add(key)
+                    deduped.append(m)
+            moves[start_idx:] = deduped
 
     return moves
 
@@ -110,6 +125,8 @@ def _gen_hooks(board, r, c, piece, color, movement, moves):
     if hook_type == 'orth':
         # Hook on orthogonal lines: move along R, can turn 90 to continue on R
         dirs = [N, E, S, W]
+    elif hook_type == 'fdiag':
+        dirs = [NE, NW]
     else:  # 'diag'
         dirs = [NE, SE, SW, NW]
 
@@ -209,16 +226,28 @@ def _gen_area(board, r, c, piece, color, movement, moves):
                         continue
                     # Can reach (r2, c2) via (r1, c1)
                     if target1 is not None and target1[1] != color:
-                        # Captured at mid-point
-                        m = Move(
+                        # Captured at mid-point — check zone-based promotion
+                        from_in = _in_promo_zone(r, color)
+                        to_in = _in_promo_zone(r2, color)
+                        may_promo = _can_promote(piece) and (
+                            (not from_in and to_in) or (from_in and to_in)
+                        )
+                        cap = target2[0] if target2 is not None else None
+                        cap_col = target2[1] if target2 is not None else None
+                        moves.append(Move(
                             from_sq=(r, c), to_sq=(r2, c2),
+                            captured=cap, captured_color=cap_col,
                             mid_sq=(r1, c1), mid_captured=target1[0],
                             mid_captured_color=target1[1],
-                        )
-                        if target2 is not None:
-                            m.captured = target2[0]
-                            m.captured_color = target2[1]
-                        moves.append(m)
+                        ))
+                        if may_promo:
+                            moves.append(Move(
+                                from_sq=(r, c), to_sq=(r2, c2),
+                                promotion=True,
+                                captured=cap, captured_color=cap_col,
+                                mid_sq=(r1, c1), mid_captured=target1[0],
+                                mid_captured_color=target1[1],
+                            ))
                     elif target2 is not None and target2[1] != color:
                         # No capture at midpoint, capture at destination
                         _add_move(moves, r, c, r2, c2, piece, color, target2)
@@ -248,20 +277,36 @@ def _gen_range_capture(board, r, c, piece, color, movement, moves):
 
             target = board.at(nr, nc)
             if target is None:
-                # Empty square - can land here
-                m = Move(from_sq=(r, c), to_sq=(nr, nc),
-                         range_captures=list(captured_list) if captured_list else None)
-                moves.append(m)
+                # Empty square - can land here (check zone-based promotion)
+                from_in = _in_promo_zone(r, color)
+                to_in = _in_promo_zone(nr, color)
+                may_promo = _can_promote(piece) and (
+                    (not from_in and to_in) or (from_in and to_in and bool(captured_list))
+                )
+                caps = list(captured_list) if captured_list else None
+                moves.append(Move(from_sq=(r, c), to_sq=(nr, nc), range_captures=caps))
+                if may_promo:
+                    moves.append(Move(from_sq=(r, c), to_sq=(nr, nc), promotion=True,
+                                      range_captures=list(captured_list) if captured_list else None))
             else:
                 t_piece, t_color = target
                 t_rank = PIECE_RANK.get(t_piece, 4)
                 if t_rank > piece_rank:
                     # Lower rank piece - capture it and continue
                     captured_list.append((nr, nc, t_piece, t_color))
-                    # Can also choose to land here
-                    m = Move(from_sq=(r, c), to_sq=(nr, nc),
-                             range_captures=list(captured_list))
-                    moves.append(m)
+                    from_in = _in_promo_zone(r, color)
+                    to_in = _in_promo_zone(nr, color)
+                    may_promo = _can_promote(piece) and (
+                        (not from_in and to_in) or (from_in and to_in)
+                    )
+                    moves.append(Move(from_sq=(r, c), to_sq=(nr, nc),
+                                      captured=t_piece, captured_color=t_color,
+                                      range_captures=list(captured_list)))
+                    if may_promo:
+                        moves.append(Move(from_sq=(r, c), to_sq=(nr, nc),
+                                          promotion=True,
+                                          captured=t_piece, captured_color=t_color,
+                                          range_captures=list(captured_list)))
                 else:
                     # Equal or higher rank - blocked, cannot pass
                     break
