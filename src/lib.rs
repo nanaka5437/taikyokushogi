@@ -226,7 +226,8 @@ impl Move {
     }
 
     /// Access the internal move representation.
-    pub fn raw(&self) -> &types::Move {
+    #[allow(dead_code)]
+    pub(crate) fn raw(&self) -> &types::Move {
         &self.inner
     }
 }
@@ -344,8 +345,11 @@ impl Board {
         self.inner.no_progress_plies
     }
 
-    /// Get the piece at `(row, col)`, or `None` if empty.
+    /// Get the piece at `(row, col)`, or `None` if empty or out of bounds.
     pub fn get(&self, row: usize, col: usize) -> Option<Piece> {
+        if row >= BOARD_SIZE || col >= BOARD_SIZE {
+            return None;
+        }
         let sq = types::sq_index(row, col);
         let cell = self.inner.cells[sq];
         if cell == types::EMPTY_CELL {
@@ -405,6 +409,10 @@ impl Board {
     /// ```
     pub fn apply_by_coord(&mut self, from_row: usize, from_col: usize,
                           to_row: usize, to_col: usize, promotion: bool) -> bool {
+        if from_row >= BOARD_SIZE || from_col >= BOARD_SIZE
+            || to_row >= BOARD_SIZE || to_col >= BOARD_SIZE {
+            return false;
+        }
         let from_sq = types::sq_index(from_row, from_col) as u16;
         let to_sq = types::sq_index(to_row, to_col) as u16;
         let moves = movegen::generate_legal_moves(&self.inner);

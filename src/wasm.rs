@@ -32,8 +32,11 @@ impl WasmBoard {
         WasmBoard { inner }
     }
 
-    /// Piece abbreviation at (row, col), or `undefined` if empty.
+    /// Piece abbreviation at (row, col), or `undefined` if empty or out of bounds.
     pub fn piece_at(&self, row: usize, col: usize) -> Option<String> {
+        if row >= BOARD_SIZE || col >= BOARD_SIZE {
+            return None;
+        }
         let cell = self.inner.cells[sq_index(row, col)];
         if cell == EMPTY_CELL { None } else { Some(pieces::abbrev(cell_piece(cell)).to_string()) }
     }
@@ -82,6 +85,10 @@ impl WasmBoard {
 
     pub fn apply_move(&mut self, from_r: usize, from_c: usize,
                       to_r: usize, to_c: usize, promotion: bool) -> bool {
+        if from_r >= BOARD_SIZE || from_c >= BOARD_SIZE
+            || to_r >= BOARD_SIZE || to_c >= BOARD_SIZE {
+            return false;
+        }
         let from_sq = sq_index(from_r, from_c) as u16;
         let to_sq = sq_index(to_r, to_c) as u16;
         for m in &movegen::generate_legal_moves(&self.inner) {
@@ -97,6 +104,9 @@ impl WasmBoard {
 
     /// Legal moves from (r, c) as JSON: `[{to, promotion, is_igui, captured}]`.
     pub fn moves_from_json(&self, r: usize, c: usize) -> String {
+        if r >= BOARD_SIZE || c >= BOARD_SIZE {
+            return "[]".into();
+        }
         let sq = sq_index(r, c) as u16;
         let mut seen = std::collections::HashSet::new();
         let mut list = Vec::new();

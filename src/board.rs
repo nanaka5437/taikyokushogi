@@ -94,15 +94,19 @@ impl Board {
 
         // Add to piece list
         let idx = self.piece_list_len[c];
-        self.piece_list[c][idx] = sq as u16;
-        self.piece_list_len[c] = idx + 1;
+        if idx < MAX_PIECES_PER_SIDE {
+            self.piece_list[c][idx] = sq as u16;
+            self.piece_list_len[c] = idx + 1;
+        }
         self.piece_count[c] += 1;
 
         // Track royals
         if pieces::is_royal(pt) {
             let ri = self.royal_count[c];
-            self.royal_list[c][ri] = sq as u16;
-            self.royal_count[c] = ri + 1;
+            if ri < MAX_ROYALS {
+                self.royal_list[c][ri] = sq as u16;
+                self.royal_count[c] = ri + 1;
+            }
         }
     }
 
@@ -207,8 +211,10 @@ impl Board {
         self.add_sq_to_piece_list(to, c);
         if pieces::is_royal(final_pt) {
             let ri = self.royal_count[c];
-            self.royal_list[c][ri] = to as u16;
-            self.royal_count[c] = ri + 1;
+            if ri < MAX_ROYALS {
+                self.royal_list[c][ri] = to as u16;
+                self.royal_count[c] = ri + 1;
+            }
         }
 
         self.side_to_move = 1 - self.side_to_move;
@@ -302,13 +308,17 @@ impl Board {
                 let color = cell_color(cell);
                 let c = color as usize;
                 let idx = self.piece_list_len[c];
-                self.piece_list[c][idx] = sq as u16;
-                self.piece_list_len[c] = idx + 1;
+                if idx < MAX_PIECES_PER_SIDE {
+                    self.piece_list[c][idx] = sq as u16;
+                    self.piece_list_len[c] = idx + 1;
+                }
                 self.piece_count[c] += 1;
                 if pieces::is_royal(pt) {
                     let ri = self.royal_count[c];
-                    self.royal_list[c][ri] = sq as u16;
-                    self.royal_count[c] = ri + 1;
+                    if ri < MAX_ROYALS {
+                        self.royal_list[c][ri] = sq as u16;
+                        self.royal_count[c] = ri + 1;
+                    }
                 }
             }
         }
@@ -320,7 +330,6 @@ impl Board {
         let pt = cell_piece(cell);
         let color = cell_color(cell) as usize;
         self.remove_sq_from_piece_list(sq, color);
-        self.piece_count[color] -= 1;
         if pieces::is_royal(pt) {
             self.remove_sq_from_royal_list(sq, color);
         }
@@ -329,6 +338,7 @@ impl Board {
     fn remove_sq_from_piece_list(&mut self, sq: usize, color: usize) {
         let sq16 = sq as u16;
         let len = self.piece_list_len[color];
+        self.piece_count[color] = self.piece_count[color].saturating_sub(1);
         for i in 0..len {
             if self.piece_list[color][i] == sq16 {
                 self.piece_list[color][i] = self.piece_list[color][len - 1];
@@ -354,8 +364,10 @@ impl Board {
 
     fn add_sq_to_piece_list(&mut self, sq: usize, color: usize) {
         let idx = self.piece_list_len[color];
-        self.piece_list[color][idx] = sq as u16;
-        self.piece_list_len[color] = idx + 1;
+        if idx < MAX_PIECES_PER_SIDE {
+            self.piece_list[color][idx] = sq as u16;
+            self.piece_list_len[color] = idx + 1;
+        }
         self.piece_count[color] += 1;
     }
 
@@ -364,8 +376,10 @@ impl Board {
             self.remove_sq_from_royal_list(sq, color);
         } else if !pieces::is_royal(old_pt) && pieces::is_royal(new_pt) {
             let ri = self.royal_count[color];
-            self.royal_list[color][ri] = sq as u16;
-            self.royal_count[color] = ri + 1;
+            if ri < MAX_ROYALS {
+                self.royal_list[color][ri] = sq as u16;
+                self.royal_count[color] = ri + 1;
+            }
         }
     }
 
