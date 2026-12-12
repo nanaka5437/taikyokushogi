@@ -28,16 +28,17 @@ def search(board: TaikyokuBoard, depth: int = 2, time_limit_ms: int = 0) -> Sear
     Returns:
         SearchResult with best move, score, and stats
     """
-    searcher = _Searcher(board, time_limit_ms)
+    searcher = _Searcher(board, time_limit_ms, root_depth=depth)
     result = SearchResult()
     start = time.time()
 
     try:
-        score = searcher.alphabeta(depth, -MATE_SCORE - 1, MATE_SCORE + 1)
+        score = searcher.alphabeta(depth, -MATE_SCORE - 1, MATE_SCORE + 1, ply=0)
         result.best_move = searcher.best_move
         result.score = score
     except _TimeoutError:
-        pass
+        result.best_move = searcher.best_move
+        result.score = searcher.best_score
 
     result.depth = depth
     result.nodes = searcher.nodes
@@ -50,9 +51,11 @@ class _TimeoutError(Exception):
 
 
 class _Searcher:
-    def __init__(self, board, time_limit_ms):
+    def __init__(self, board, time_limit_ms, root_depth=1):
         self.board = board
+        self._root_depth = root_depth
         self.best_move = None
+        self.best_score = 0
         self.nodes = 0
         self.start_time = time.time()
         self.time_limit = time_limit_ms / 1000.0 if time_limit_ms > 0 else 0
@@ -61,7 +64,7 @@ class _Searcher:
         if self.time_limit > 0 and (time.time() - self.start_time) > self.time_limit:
             raise _TimeoutError()
 
-    def alphabeta(self, depth, alpha, beta):
+    def alphabeta(self, depth, alpha, beta, ply=0):
         """Alpha-beta search."""
         self.nodes += 1
 
@@ -76,43 +79,44 @@ class _Searcher:
             side = self.board.side_to_move
             if (result == 'black_wins' and side == 0) or \
                (result == 'white_wins' and side == 1):
-                return MATE_SCORE
-            return -MATE_SCORE
+                return MATE_SCORE - ply
+            return -MATE_SCORE + ply
 
         if depth <= 0:
             return evaluate(self.board)
 
         moves = generate_legal_moves(self.board)
         if not moves:
-            return evaluate(self.board)
+            return -MATE_SCORE + ply
 
         # Move ordering: captures first, then by captured piece value
         moves.sort(key=lambda m: _move_order_key(m), reverse=True)
 
-        is_root = (depth == self._root_depth if hasattr(self, '_root_depth') else False)
+        is_root = (ply == 0)
         best_move = moves[0]
         best_score = -MATE_SCORE - 1
+        if is_root and self.best_move is None:
+            self.best_move = best_move
 
         for move in moves:
             self.board.apply_move(move)
-            score = -self.alphabeta(depth - 1, -beta, -alpha)
-            self.board.undo_move()
+            try:
+                score = -self.alphabeta(depth - 1, -beta, -alpha, ply + 1)
+            finally:
+                self.board.undo_move()
 
             if score > best_score:
                 best_score = score
                 best_move = move
+                if is_root:
+                    self.best_move = best_move
+                    self.best_score = best_score
 
             if score > alpha:
                 alpha = score
 
             if alpha >= beta:
                 break  # Beta cutoff
-
-        # Save best move at root
-        if not hasattr(self, '_root_depth'):
-            self._root_depth = depth
-        if depth == self._root_depth:
-            self.best_move = best_move
 
         return best_score
 

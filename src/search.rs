@@ -23,13 +23,28 @@ pub fn search(board: &mut Board, depth: u32, time_limit_ms: u64) -> SearchResult
         None
     };
 
+    if board.game_result().is_some() || depth == 0 {
+        return SearchResult {
+            best_move: None,
+            score: evaluate(board),
+            nodes: 1,
+            time_ms: start.elapsed().as_millis() as u64,
+        };
+    }
+
     let mut best_move = None;
     let mut best_score = -MATE_SCORE - 1;
     let mut nodes: u64 = 0;
+    let mut timed_out = false;
 
     let moves = generate_legal_moves(board);
     if moves.is_empty() {
-        return SearchResult { best_move: None, score: evaluate(board), nodes: 1, time_ms: 0 };
+        return SearchResult {
+            best_move: None,
+            score: -MATE_SCORE,
+            nodes: 1,
+            time_ms: start.elapsed().as_millis() as u64,
+        };
     }
 
     // Sort moves for better pruning
@@ -41,9 +56,21 @@ pub fn search(board: &mut Board, depth: u32, time_limit_ms: u64) -> SearchResult
     for &(_, idx) in &scored_moves {
         let m = &moves[idx];
         board.apply_move(m);
-        let score = -alphabeta(board, depth.saturating_sub(1), -MATE_SCORE - 1, -best_score.max(-MATE_SCORE - 1),
-                               &mut nodes, deadline);
+        let score = -alphabeta(
+            board,
+            depth - 1,
+            -MATE_SCORE - 1,
+            -best_score.max(-MATE_SCORE - 1),
+            1,
+            &mut nodes,
+            deadline,
+            &mut timed_out,
+        );
         board.undo_move();
+
+        if timed_out {
+            break;
+        }
 
         if score > best_score {
             best_score = score;
@@ -51,8 +78,16 @@ pub fn search(board: &mut Board, depth: u32, time_limit_ms: u64) -> SearchResult
         }
 
         if let Some(dl) = deadline {
-            if Instant::now() >= dl { break; }
+            if Instant::now() >= dl {
+                break;
+            }
         }
+    }
+
+    // If time expired before finishing the first root move, return the top-ordered legal move.
+    if best_move.is_none() {
+        best_move = Some(moves[scored_moves[0].1].clone());
+        best_score = evaluate(board);
     }
 
     let elapsed = start.elapsed().as_millis() as u64;
@@ -60,19 +95,23 @@ pub fn search(board: &mut Board, depth: u32, time_limit_ms: u64) -> SearchResult
 }
 
 fn alphabeta(board: &mut Board, depth: u32, mut alpha: i32, beta: i32,
-             nodes: &mut u64, deadline: Option<Instant>) -> i32 {
+             ply: i32, nodes: &mut u64, deadline: Option<Instant>,
+             timed_out: &mut bool) -> i32 {
     *nodes += 1;
 
     if *nodes % 50000 == 0 {
         if let Some(dl) = deadline {
-            if Instant::now() >= dl { return alpha; }
+            if Instant::now() >= dl {
+                *timed_out = true;
+                return 0;
+            }
         }
     }
 
     if let Some(result) = board.game_result() {
         return match result {
-            GameResult::BlackWins => if board.side_to_move == BLACK { MATE_SCORE } else { -MATE_SCORE },
-            GameResult::WhiteWins => if board.side_to_move == WHITE { MATE_SCORE } else { -MATE_SCORE },
+            GameResult::BlackWins => if board.side_to_move == BLACK { MATE_SCORE - ply } else { -MATE_SCORE + ply },
+            GameResult::WhiteWins => if board.side_to_move == WHITE { MATE_SCORE - ply } else { -MATE_SCORE + ply },
             GameResult::Draw => 0,
         };
     }
@@ -83,7 +122,7 @@ fn alphabeta(board: &mut Board, depth: u32, mut alpha: i32, beta: i32,
 
     let moves = generate_legal_moves(board);
     if moves.is_empty() {
-        return evaluate(board);
+        return -MATE_SCORE + ply;
     }
 
     // Simple move ordering
@@ -95,8 +134,12 @@ fn alphabeta(board: &mut Board, depth: u32, mut alpha: i32, beta: i32,
     for &(_, idx) in &scored_moves {
         let m = &moves[idx];
         board.apply_move(m);
-        let score = -alphabeta(board, depth - 1, -beta, -alpha, nodes, deadline);
+        let score = -alphabeta(board, depth - 1, -beta, -alpha, ply + 1, nodes, deadline, timed_out);
         board.undo_move();
+
+        if *timed_out {
+            return 0;
+        }
 
         if score > alpha {
             alpha = score;

@@ -94,15 +94,19 @@ impl Board {
 
         // Add to piece list
         let idx = self.piece_list_len[c];
-        self.piece_list[c][idx] = sq as u16;
-        self.piece_list_len[c] = idx + 1;
+        if idx < MAX_PIECES_PER_SIDE {
+            self.piece_list[c][idx] = sq as u16;
+            self.piece_list_len[c] = idx + 1;
+        }
         self.piece_count[c] += 1;
 
         // Track royals
         if pieces::is_royal(pt) {
             let ri = self.royal_count[c];
-            self.royal_list[c][ri] = sq as u16;
-            self.royal_count[c] = ri + 1;
+            if ri < MAX_ROYALS {
+                self.royal_list[c][ri] = sq as u16;
+                self.royal_count[c] = ri + 1;
+            }
         }
     }
 
@@ -163,13 +167,13 @@ impl Board {
             self.cells[msq] = EMPTY_CELL;
         }
 
-        // Handle igui
+        // Handle igui (target square was already captured via m.mid_sq; piece stays at `from`)
         if m.is_igui {
-            if to_cell != EMPTY_CELL {
+            if m.mid_sq == INVALID_SQ && to != from && to_cell != EMPTY_CELL {
                 self.remove_from_lists(to);
                 self.cells[to] = EMPTY_CELL;
             }
-            // Piece may promote in place
+            // Piece stays in place and may promote in place
             if m.promotion {
                 if let Some(promo_pt) = pieces::promotes_to(pt) {
                     let new_cell = make_cell(promo_pt, color);
@@ -207,8 +211,10 @@ impl Board {
         self.add_sq_to_piece_list(to, c);
         if pieces::is_royal(final_pt) {
             let ri = self.royal_count[c];
-            self.royal_list[c][ri] = to as u16;
-            self.royal_count[c] = ri + 1;
+            if ri < MAX_ROYALS {
+                self.royal_list[c][ri] = to as u16;
+                self.royal_count[c] = ri + 1;
+            }
         }
 
         self.side_to_move = 1 - self.side_to_move;
@@ -229,24 +235,9 @@ impl Board {
         let from = undo.from_sq as usize;
         let to = undo.to_sq as usize;
 
-        // Check if it was igui
-        if undo.from_sq == undo.to_sq && undo.to_cell != EMPTY_CELL {
-            // Restore piece at from to original
+        // Check if it was igui (piece stayed at `from`, adjacent target was stored in `mid_sq`)
+        if undo.from_sq == undo.to_sq {
             self.cells[from] = undo.from_cell;
-            // Restore captured piece at to (same square, but it was an adjacent capture)
-            // Actually for igui, from == to but the captured piece was adjacent
-            // Let me re-check the igui logic...
-            // For igui: the piece stays at from, and an adjacent piece at some other square was captured.
-            // But in our Move encoding, to_sq == from_sq for igui and the captured piece is tracked separately.
-            // The undo needs to restore from_cell and to_cell.
-            self.cells[from] = undo.from_cell;
-            // to_cell was the captured piece... but to == from for igui
-            // Actually let me look at how apply_move handles igui:
-            // It removes to_cell (the adjacent captured piece) from lists, sets cells[to] = EMPTY
-            // But to == from in igui... that's a problem in our encoding.
-            // For simplicity, let's just rebuild lists.
-            self.rebuild_lists();
-            // Restore mid/range captures
             if undo.mid_sq != INVALID_SQ {
                 self.cells[undo.mid_sq as usize] = undo.mid_cell;
             }
@@ -302,13 +293,17 @@ impl Board {
                 let color = cell_color(cell);
                 let c = color as usize;
                 let idx = self.piece_list_len[c];
-                self.piece_list[c][idx] = sq as u16;
-                self.piece_list_len[c] = idx + 1;
+                if idx < MAX_PIECES_PER_SIDE {
+                    self.piece_list[c][idx] = sq as u16;
+                    self.piece_list_len[c] = idx + 1;
+                }
                 self.piece_count[c] += 1;
                 if pieces::is_royal(pt) {
                     let ri = self.royal_count[c];
-                    self.royal_list[c][ri] = sq as u16;
-                    self.royal_count[c] = ri + 1;
+                    if ri < MAX_ROYALS {
+                        self.royal_list[c][ri] = sq as u16;
+                        self.royal_count[c] = ri + 1;
+                    }
                 }
             }
         }
@@ -320,7 +315,6 @@ impl Board {
         let pt = cell_piece(cell);
         let color = cell_color(cell) as usize;
         self.remove_sq_from_piece_list(sq, color);
-        self.piece_count[color] -= 1;
         if pieces::is_royal(pt) {
             self.remove_sq_from_royal_list(sq, color);
         }
@@ -329,6 +323,7 @@ impl Board {
     fn remove_sq_from_piece_list(&mut self, sq: usize, color: usize) {
         let sq16 = sq as u16;
         let len = self.piece_list_len[color];
+        self.piece_count[color] = self.piece_count[color].saturating_sub(1);
         for i in 0..len {
             if self.piece_list[color][i] == sq16 {
                 self.piece_list[color][i] = self.piece_list[color][len - 1];
@@ -354,8 +349,10 @@ impl Board {
 
     fn add_sq_to_piece_list(&mut self, sq: usize, color: usize) {
         let idx = self.piece_list_len[color];
-        self.piece_list[color][idx] = sq as u16;
-        self.piece_list_len[color] = idx + 1;
+        if idx < MAX_PIECES_PER_SIDE {
+            self.piece_list[color][idx] = sq as u16;
+            self.piece_list_len[color] = idx + 1;
+        }
         self.piece_count[color] += 1;
     }
 
@@ -364,8 +361,10 @@ impl Board {
             self.remove_sq_from_royal_list(sq, color);
         } else if !pieces::is_royal(old_pt) && pieces::is_royal(new_pt) {
             let ri = self.royal_count[color];
-            self.royal_list[color][ri] = sq as u16;
-            self.royal_count[color] = ri + 1;
+            if ri < MAX_ROYALS {
+                self.royal_list[color][ri] = sq as u16;
+                self.royal_count[color] = ri + 1;
+            }
         }
     }
 

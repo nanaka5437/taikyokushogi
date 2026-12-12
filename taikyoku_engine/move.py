@@ -1,5 +1,7 @@
 """Move representation for Taikyoku Shogi."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 
 
@@ -23,7 +25,14 @@ class Move:
     def __str__(self):
         fr, fc = self.from_sq
         tr, tc = self.to_sq
-        s = f"{_sq_name(fr, fc)}{_sq_name(tr, tc)}"
+        if self.is_igui and self.mid_sq is not None:
+            mr, mc = self.mid_sq
+            s = f"{_sq_name(fr, fc)}!{_sq_name(mr, mc)}"
+        elif self.mid_sq is not None:
+            mr, mc = self.mid_sq
+            s = f"{_sq_name(fr, fc)},{_sq_name(mr, mc)},{_sq_name(tr, tc)}"
+        else:
+            s = f"{_sq_name(fr, fc)}{_sq_name(tr, tc)}"
         if self.promotion:
             s += '+'
         return s
@@ -59,18 +68,26 @@ def _sq_name(row, col):
 
 
 def parse_sq_name(name):
-    """Parse square name back to (row, col)."""
-    # Find where digits end and letters begin
+    """Parse square name back to (row, col). Raises ValueError on invalid input."""
+    if not name:
+        raise ValueError("Empty square name")
     i = 0
     while i < len(name) and name[i].isdigit():
         i += 1
+    if i == 0 or i >= len(name):
+        raise ValueError(f"Invalid square name: {name!r}")
     file_num = int(name[:i])
+    if not (1 <= file_num <= 36):
+        raise ValueError(f"File out of range (1..36): {file_num}")
     rank_str = name[i:]
 
-    col = 36 - file_num
-    if len(rank_str) == 1:
+    if len(rank_str) == 1 and 'a' <= rank_str <= 'z':
         rank_num = ord(rank_str) - ord('a') + 1
-    else:
+    elif len(rank_str) == 2 and rank_str[0] == 'a' and 'a' <= rank_str[1] <= 'j':
         rank_num = 27 + ord(rank_str[1]) - ord('a')
+    else:
+        raise ValueError(f"Invalid rank in square name: {name!r}")
+
+    col = 36 - file_num
     row = 36 - rank_num
     return row, col

@@ -109,8 +109,10 @@ function handle({method, path, query, body}) {
         };
     }
     if (method === 'GET' && path === '/api/moves') {
-        const r = parseInt(query.r ?? '-1'), c = parseInt(query.c ?? '-1');
-        if (r < 0 || c < 0) return {moves: [], from: [r, c]};
+        const r = parseInt(query.r ?? '-1', 10), c = parseInt(query.c ?? '-1', 10);
+        if (!Number.isInteger(r) || !Number.isInteger(c) || r < 0 || r >= 36 || c < 0 || c >= 36) {
+            return {moves: [], from: [r, c]};
+        }
         return {moves: JSON.parse(b.moves_from_json(r, c)), from: [r, c]};
     }
     if (method === 'GET' && path === '/api/piece-info') {
@@ -125,11 +127,30 @@ function handle({method, path, query, body}) {
     }
     if (method === 'POST' && path === '/api/move') {
         if (game.game_over) return {ok: false, error: 'Game is over'};
-        const [fr, fc] = body.from, [tr, tc] = body.to;
+        if (!Array.isArray(body?.from) || body.from.length !== 2 ||
+            !Array.isArray(body?.to) || body.to.length !== 2) {
+            return {ok: false, error: 'Invalid move coordinates'};
+        }
+        const [fr, fc] = body.from.map(Number), [tr, tc] = body.to.map(Number);
+        if (![fr, fc, tr, tc].every(n => Number.isInteger(n) && n >= 0 && n < 36)) {
+            return {ok: false, error: 'Coordinates out of range'};
+        }
         const promotion = !!body.promotion;
+        const isIgui = typeof body.is_igui === 'boolean' ? body.is_igui : undefined;
+        let mid = null;
+        if (body.mid !== undefined && body.mid !== null) {
+            if (!Array.isArray(body.mid) || body.mid.length !== 2) {
+                return {ok: false, error: 'Invalid mid coordinates'};
+            }
+            mid = body.mid.map(Number);
+            if (!mid.every(n => Number.isInteger(n) && n >= 0 && n < 36)) {
+                return {ok: false, error: 'Mid coordinates out of range'};
+            }
+        }
         const side = b.side_to_move === BLACK ? 'Black' : 'White';
         const pname = b.piece_at(fr, fc) ?? '?';
-        if (!b.apply_move(fr, fc, tr, tc, promotion)) return {ok: false, error: 'Illegal move'};
+        const ok = b.apply_move_ext(fr, fc, tr, tc, promotion, isIgui, mid ? mid[0] : undefined, mid ? mid[1] : undefined);
+        if (!ok) return {ok: false, error: 'Illegal move'};
         game.half_move += 1;
         return game.finishMove(side, pname, fr, fc, tr, tc, promotion);
     }
@@ -140,9 +161,9 @@ function handle({method, path, query, body}) {
         const side = b.side_to_move === BLACK ? 'Black' : 'White';
         let mv, searchMs = 0;
         if (depth === 0) {
-            mv = JSON.parse(b.random_move_json());
+            mv = JSON.parse(b.random_move_ext_json());
         } else {
-            const res = JSON.parse(b.search_json(depth, timeLimit));
+            const res = JSON.parse(b.search_ext_json(depth, timeLimit));
             mv = res.move;
             searchMs = res.time_ms;
         }
@@ -151,9 +172,14 @@ function handle({method, path, query, body}) {
             game.move_log.push('No legal moves - stalemate');
             return {ok: false, error: 'No legal moves'};
         }
-        const [fr, fc, tr, tc, promotion] = mv;
+        const [fr, fc] = mv.from, [tr, tc] = mv.to;
+        const promotion = !!mv.promotion;
+        const isIgui = !!mv.is_igui;
+        const mid = Array.isArray(mv.mid) ? mv.mid : null;
         const pname = b.piece_at(fr, fc) ?? '?';
-        b.apply_move(fr, fc, tr, tc, promotion);
+        if (!b.apply_move_ext(fr, fc, tr, tc, promotion, isIgui, mid ? mid[0] : undefined, mid ? mid[1] : undefined)) {
+            return {ok: false, error: 'Failed to apply AI move'};
+        }
         game.half_move += 1;
         const depthS = depth > 0 ? ` d${depth}` : '';
         const timeS = searchMs ? ` ${searchMs}ms` : '';
@@ -162,22 +188,43 @@ function handle({method, path, query, body}) {
         return data;
     }
     if (method === 'POST' && path === '/api/undo') {
-        if (!b.undo()) return {ok: false, error: 'Nothing to undo'};
-        game.move_log.pop();
-        if (game.score_history.length > 1) game.score_history.pop();
-        if (game.half_move > 0) game.half_move -= 1;
-        game.game_over = false;
-        return {ok: true};
+        const undoOne = () => {
+            while (game.move_log.length > 0 && (
+                game.move_log[game.move_log.length - 1].startsWith('** Game over:') ||
+                game.move_log[game.move_log.length - 1] === 'No legal moves - stalemate'
+            )) {
+                game.move_log.pop();
+            }
+            if (!b.undo()) return false;
+            game.move_log.pop();
+            if (game.record.length > 0) game.record.pop();
+            if (game.score_history.length > 1) game.score_history.pop();
+            if (game.half_move > 0) game.half_move -= 1;
+            game.game_over = false;
+            return true;
+        };
+        let plies = 1;
+        if (game.mode === 'human_vs_random' || game.mode === 'human_vs_ai') {
+            if (b.side_to_move === game.human_color && game.half_move >= 2) {
+                plies = 2;
+            }
+        }
+        let undone = 0;
+        for (let i = 0; i < plies; i++) {
+            if (undoOne()) undone++;
+            else break;
+        }
+        return undone > 0 ? {ok: true, undone} : {ok: false, error: 'Nothing to undo'};
     }
     return null;
 }
 
 self.onmessage = async (e) => {
-    await ready;
-    if (!game) game = new GameState();
     const {id, path} = e.data;
     let reply;
     try {
+        await ready;
+        if (!game) game = new GameState();
         const result = handle(e.data);
         if (result === null) {
             reply = {id, status: 404, body: 'Not found', contentType: 'text/plain'};

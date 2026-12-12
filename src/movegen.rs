@@ -16,6 +16,7 @@ pub fn generate_legal_moves(board: &Board) -> Vec<Move> {
         let pt = cell_piece(cell);
         let mv = pieces::movement(pt);
 
+        let start_idx = moves.len();
         gen_slides(board, sq, pt, color, mv, rt, &mut moves);
         gen_jumps(board, sq, pt, color, mv, &mut moves);
 
@@ -30,6 +31,27 @@ pub fn generate_legal_moves(board: &Board) -> Vec<Move> {
         }
         if mv.igui {
             gen_igui(board, sq, pt, color, &mut moves);
+        }
+
+        // Deduplicate overlapping moves for hook, area, or slide+jump pieces
+        let needs_dedup = mv.hook.is_some()
+            || mv.area > 0
+            || (!mv.slides.is_empty() && !mv.jumps.is_empty());
+        if needs_dedup && moves.len() > start_idx + 1 {
+            let mut seen = std::collections::HashSet::with_capacity(moves.len() - start_idx);
+            let mut write = start_idx;
+            for read in start_idx..moves.len() {
+                let m = &moves[read];
+                let rlen = m.range_caps.as_ref().map(|v| v.len()).unwrap_or(0);
+                let key = (m.to_sq, m.promotion, m.is_igui, m.mid_sq, rlen);
+                if seen.insert(key) {
+                    if write != read {
+                        moves.swap(write, read);
+                    }
+                    write += 1;
+                }
+            }
+            moves.truncate(write);
         }
     }
     moves
@@ -156,6 +178,7 @@ fn gen_hooks(board: &Board, sq: usize, pt: u16, color: u8, mv: &Movement,
     let dirs: &[usize] = match mv.hook {
         Some(HookType::Orthogonal) => &[N, E, S, W],
         Some(HookType::Diagonal) => &[NE, SE, SW, NW],
+        Some(HookType::ForwardDiagonal) => &[NE, NW],
         None => return,
     };
 
@@ -174,6 +197,13 @@ fn gen_hooks(board: &Board, sq: usize, pt: u16, color: u8, mv: &Movement,
             let turn_dirs = match mv.hook {
                 Some(HookType::Orthogonal) => {
                     if d == N || d == S { vec![E, W] } else { vec![N, S] }
+                }
+                // Peacock: both legs of the hook stay on forward diagonals
+                Some(HookType::ForwardDiagonal) => {
+                    match d {
+                        NE => vec![NW], NW => vec![NE],
+                        _ => vec![],
+                    }
                 }
                 Some(HookType::Diagonal) => {
                     match d {
@@ -232,7 +262,12 @@ fn gen_area(board: &Board, sq: usize, pt: u16, color: u8, mv: &Movement,
                 if t2 != EMPTY_CELL && cell_color(t2) == color { continue; }
 
                 if t1 != EMPTY_CELL && cell_color(t1) != color {
-                    // Captured at midpoint
+                    // Captured at midpoint — check zone-based promotion
+                    let from_in = in_promo_zone(sq, color);
+                    let to_in = in_promo_zone(sq2, color);
+                    let may_promo = can_promote(pt) && (
+                        (!from_in && to_in) || (from_in && to_in)
+                    );
                     let mut m = Move::simple(sq as u16, sq2 as u16);
                     m.mid_sq = sq1 as u16;
                     m.mid_piece = cell_piece(t1);
@@ -241,7 +276,14 @@ fn gen_area(board: &Board, sq: usize, pt: u16, color: u8, mv: &Movement,
                         m.captured_piece = cell_piece(t2);
                         m.captured_color = cell_color(t2);
                     }
-                    moves.push(m);
+                    if may_promo {
+                        let mut mp = m.clone();
+                        mp.promotion = true;
+                        moves.push(m);
+                        moves.push(mp);
+                    } else {
+                        moves.push(m);
+                    }
                 } else {
                     add_move(moves, sq as u16, sq2 as u16, pt, color, t2);
                 }
@@ -261,11 +303,23 @@ fn gen_range_capture(board: &Board, sq: usize, pt: u16, color: u8, mv: &Movement
         for &rsq in ray {
             let target = board.cells[rsq as usize];
             if target == EMPTY_CELL {
+                let from_in = in_promo_zone(sq, color);
+                let to_in = in_promo_zone(rsq as usize, color);
+                let may_promo = can_promote(pt) && (
+                    (!from_in && to_in) || (from_in && to_in && !captured_list.is_empty())
+                );
                 let mut m = Move::simple(sq as u16, rsq);
                 if !captured_list.is_empty() {
                     m.range_caps = Some(captured_list.clone());
                 }
-                moves.push(m);
+                if may_promo {
+                    let mut mp = m.clone();
+                    mp.promotion = true;
+                    moves.push(m);
+                    moves.push(mp);
+                } else {
+                    moves.push(m);
+                }
             } else {
                 let t_pt = cell_piece(target);
                 let t_rank = pieces::rank(t_pt);
@@ -326,11 +380,17 @@ fn gen_igui(board: &Board, sq: usize, pt: u16, color: u8, moves: &mut Vec<Move>)
                 if may_promo {
                     // Both options (never forced since piece doesn't move to farthest rank)
                     let mut m1 = Move::simple(sq as u16, sq as u16);
+                    m1.mid_sq = nsq as u16;
+                    m1.mid_piece = cell_piece(target);
+                    m1.mid_color = cell_color(target);
                     m1.captured_piece = cell_piece(target);
                     m1.captured_color = cell_color(target);
                     m1.is_igui = true;
                     moves.push(m1);
                     let mut m2 = Move::simple(sq as u16, sq as u16);
+                    m2.mid_sq = nsq as u16;
+                    m2.mid_piece = cell_piece(target);
+                    m2.mid_color = cell_color(target);
                     m2.captured_piece = cell_piece(target);
                     m2.captured_color = cell_color(target);
                     m2.is_igui = true;
@@ -338,6 +398,9 @@ fn gen_igui(board: &Board, sq: usize, pt: u16, color: u8, moves: &mut Vec<Move>)
                     moves.push(m2);
                 } else {
                     let mut m = Move::simple(sq as u16, sq as u16);
+                    m.mid_sq = nsq as u16;
+                    m.mid_piece = cell_piece(target);
+                    m.mid_color = cell_color(target);
                     m.captured_piece = cell_piece(target);
                     m.captured_color = cell_color(target);
                     m.is_igui = true;

@@ -8,6 +8,9 @@ from .pieces import (
 from .move import Move
 
 
+DRAW_PLIES = 1000  # 500 full moves without capture or promotion
+
+
 class TaikyokuBoard:
     """36x36 board for Taikyoku Shogi.
 
@@ -21,6 +24,7 @@ class TaikyokuBoard:
         self.board = [[None] * BOARD_SIZE for _ in range(BOARD_SIZE)]
         self.side_to_move = BLACK
         self.move_number = 1
+        self.no_progress_plies = 0
         self.move_history = []  # Stack of (move, undo_info) for undo
         # Track royal pieces for each side
         self.royals = {BLACK: set(), WHITE: set()}
@@ -32,6 +36,7 @@ class TaikyokuBoard:
         self.board = get_initial_board()
         self.side_to_move = BLACK
         self.move_number = 1
+        self.no_progress_plies = 0
         self.move_history = []
         self._rebuild_indices()
 
@@ -88,7 +93,19 @@ class TaikyokuBoard:
             'to_cell': self.board[tr][tc],
             'side': self.side_to_move,
             'move_number': self.move_number,
+            'no_progress_plies': self.no_progress_plies,
         }
+
+        is_capture = (
+            self.board[tr][tc] is not None
+            or move.mid_sq is not None
+            or bool(move.range_captures)
+            or move.is_igui
+        )
+        if is_capture or move.promotion:
+            self.no_progress_plies = 0
+        else:
+            self.no_progress_plies += 1
 
         # Handle range captures (capture all pieces along path)
         if move.range_captures:
@@ -103,11 +120,11 @@ class TaikyokuBoard:
             undo['mid_cell'] = self.board[mr][mc]
             self.remove_piece(mr, mc)
 
-        # Handle igui (capture without moving)
+        # Handle igui (target square was already captured via move.mid_sq; piece stays at from_sq)
         if move.is_igui:
-            captured_cell = self.board[tr][tc]
-            undo['to_cell'] = captured_cell
-            self.remove_piece(tr, tc)
+            if move.mid_sq is None and move.to_sq != move.from_sq:
+                undo['to_cell'] = self.board[tr][tc]
+                self.remove_piece(tr, tc)
             # Piece stays in place but may promote
             if move.promotion and piece in PROMOTES_TO:
                 new_piece = PROMOTES_TO[piece]
@@ -152,17 +169,23 @@ class TaikyokuBoard:
         fr, fc = move.from_sq
         tr, tc = move.to_sq
 
-        # Restore side to move and move number
+        # Restore side to move, move number, and draw counter
         self.side_to_move = undo['side']
         self.move_number = undo['move_number']
+        self.no_progress_plies = undo.get('no_progress_plies', 0)
 
         if move.is_igui:
             # Restore the piece at from (may have promoted)
             self.remove_piece(fr, fc)
             from_piece, from_color = undo['from_cell']
             self.set_piece(fr, fc, from_piece, from_color)
-            # Restore captured piece at to
-            if undo['to_cell'] is not None:
+            # Restore captured adjacent piece at mid_sq (or to_sq if legacy)
+            if move.mid_sq is not None and 'mid_cell' in undo:
+                mr, mc = move.mid_sq
+                if undo['mid_cell'] is not None:
+                    mp, mcol = undo['mid_cell']
+                    self.set_piece(mr, mc, mp, mcol)
+            elif move.to_sq != move.from_sq and undo['to_cell'] is not None:
                 tp, tc_col = undo['to_cell']
                 self.set_piece(tr, tc, tp, tc_col)
             return
@@ -219,6 +242,8 @@ class TaikyokuBoard:
             return 'black_wins'
         if not black_has:
             return 'white_wins'
+        if self.no_progress_plies >= DRAW_PLIES:
+            return 'draw'
         return None
 
     def display(self, compact=True):
@@ -244,5 +269,6 @@ class TaikyokuBoard:
         new.board = [row[:] for row in self.board]
         new.side_to_move = self.side_to_move
         new.move_number = self.move_number
+        new.no_progress_plies = self.no_progress_plies
         new._rebuild_indices()
         return new

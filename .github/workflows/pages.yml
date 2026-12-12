@@ -7,8 +7,6 @@ on:
 
 permissions:
   contents: read
-  pages: write      # Pagesへのデプロイに必要
-  id-token: write   # deploy-pagesのOIDC認証に必要
 
 concurrency:
   group: pages
@@ -50,6 +48,9 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      pages: write      # Pagesへのデプロイに必要
+      id-token: write   # deploy-pagesのOIDC認証に必要
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
