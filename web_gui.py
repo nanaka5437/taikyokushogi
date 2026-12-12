@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Taikyoku Shogi Web GUI - play in browser against random player or watch random vs random."""
 
+import argparse
 import json
 import sys
 import os
 import threading
 import time as _time
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -50,7 +51,6 @@ class GameState:
         self.move_log = []
         self.score_history = [self._score()]
         self.half_move = 0
-        self.selected = None
         self.game_over = False
         # Game record
         self.record = []          # list of {move_num, side, piece, from, to, promo, time_s, score}
@@ -68,7 +68,6 @@ class GameState:
         self.move_log = []
         self.score_history = [self._score()]
         self.half_move = 0
-        self.selected = None
         self.game_over = False
         self.record = []
         self.last_move_time = _time.monotonic()
@@ -98,6 +97,35 @@ class GameState:
         for (r, c), piece in self.board.piece_positions[WHITE].items():
             score -= PIECE_VALUE.get(piece, 1000)
         return score
+
+    def _game_result(self):
+        return self.board.game_result() if USE_RUST else self.board.get_game_result()
+
+    def _undo_one_ply(self):
+        # Strip trailing status-only banners (game over / stalemate) first
+        while self.move_log and (
+            self.move_log[-1].startswith('** Game over:')
+            or self.move_log[-1] == 'No legal moves - stalemate'
+        ):
+            self.move_log.pop()
+        if USE_RUST:
+            ok = self.board.undo()
+        else:
+            ok = bool(self.board.move_history)
+            if ok:
+                self.board.undo_move()
+        if not ok:
+            return False
+        if self.move_log:
+            self.move_log.pop()
+        if self.record:
+            self.record.pop()
+        if len(self.score_history) > 1:
+            self.score_history.pop()
+        if self.half_move > 0:
+            self.half_move -= 1
+        self.game_over = False
+        return True
 
 
 game = GameState()
@@ -189,12 +217,18 @@ class GameHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass  # Suppress request logging
 
+    def _send_cors_if_local(self):
+        origin = self.headers.get('Origin', '')
+        if origin.startswith(('http://127.0.0.1:', 'http://localhost:', 'http://127.0.0.1', 'http://localhost')):
+            self.send_header('Access-Control-Allow-Origin', origin)
+            self.send_header('Vary', 'Origin')
+
     def _send_json(self, data, status=200):
         body = json.dumps(data).encode()
         self.send_response(status)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', len(body))
-        self.send_header('Access-Control-Allow-Origin', '*')
+        self._send_cors_if_local()
         self.end_headers()
         self.wfile.write(body)
 
@@ -207,10 +241,19 @@ class GameHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _read_body(self):
-        length = int(self.headers.get('Content-Length', 0))
-        if length:
-            return json.loads(self.rfile.read(length))
-        return {}
+        try:
+            length = int(self.headers.get('Content-Length', 0))
+        except ValueError:
+            return None
+        if length < 0 or length > 1_048_576:
+            return None
+        if length == 0:
+            return {}
+        try:
+            parsed = json.loads(self.rfile.read(length))
+        except (ValueError, UnicodeDecodeError):
+            return None
+        return parsed if isinstance(parsed, dict) else None
 
     def do_GET(self):
         parsed = urlparse(self.path)
@@ -228,13 +271,20 @@ class GameHandler(BaseHTTPRequestHandler):
                 data['move_count'] = len(game.move_log)
                 data['move_log'] = game.move_log[-50:]
                 data['move_log_offset'] = max(0, len(game.move_log) - 50)
-                data['score_history'] = game.score_history
+                data['score_history'] = list(game.score_history)
                 data['game_over'] = game.game_over
             self._send_json(data)
 
         elif path == '/api/moves':
-            r = int(params.get('r', ['-1'])[0])
-            c = int(params.get('c', ['-1'])[0])
+            try:
+                r = int(params.get('r', ['-1'])[0])
+                c = int(params.get('c', ['-1'])[0])
+            except ValueError:
+                self._send_json({'ok': False, 'error': 'Invalid coordinates', 'moves': []}, status=400)
+                return
+            if not (0 <= r < BOARD_SIZE and 0 <= c < BOARD_SIZE):
+                self._send_json({'moves': [], 'from': [r, c]})
+                return
             with game_lock:
                 moves = moves_for_square(game.board, r, c)
             self._send_json({'moves': moves, 'from': [r, c]})
@@ -281,18 +331,37 @@ class GameHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlparse(self.path).path
         body = self._read_body()
+        if body is None:
+            self._send_json({'ok': False, 'error': 'Invalid JSON body'}, status=400)
+            return
 
         if path == '/api/new-game':
             mode = body.get('mode', 'human_vs_random')
-            human_color = body.get('human_color', BLACK)
+            if mode not in ('human_vs_ai', 'human_vs_random', 'random_vs_random', 'ai_vs_ai'):
+                mode = 'human_vs_random'
+            human_color = WHITE if body.get('human_color', BLACK) == WHITE else BLACK
             with game_lock:
                 game.reset(mode=mode, human_color=human_color)
             self._send_json({'ok': True})
 
         elif path == '/api/move':
-            fr, fc = body['from']
-            tr, tc = body['to']
-            promotion = body.get('promotion', False)
+            from_sq = body.get('from')
+            to_sq = body.get('to')
+            if (not isinstance(from_sq, list) or len(from_sq) != 2
+                    or not isinstance(to_sq, list) or len(to_sq) != 2):
+                self._send_json({'ok': False, 'error': 'Invalid move coordinates'}, status=400)
+                return
+            try:
+                fr, fc = int(from_sq[0]), int(from_sq[1])
+                tr, tc = int(to_sq[0]), int(to_sq[1])
+            except (TypeError, ValueError):
+                self._send_json({'ok': False, 'error': 'Invalid move coordinates'}, status=400)
+                return
+            if not (0 <= fr < BOARD_SIZE and 0 <= fc < BOARD_SIZE
+                    and 0 <= tr < BOARD_SIZE and 0 <= tc < BOARD_SIZE):
+                self._send_json({'ok': False, 'error': 'Coordinates out of range'}, status=400)
+                return
+            promotion = bool(body.get('promotion', False))
             with game_lock:
                 if game.game_over:
                     self._send_json({'ok': False, 'error': 'Game is over'})
@@ -320,20 +389,24 @@ class GameHandler(BaseHTTPRequestHandler):
                 game.record_move(side, pname, fr, fc, tr, tc, promotion, score)
                 entry = f"{game.half_move}. {side}: {pname} {_sq(fr,fc)}-{_sq(tr,tc)}{promo_s}"
                 game.move_log.append(entry)
-                result = board_to_json(game.board)['game_result']
+                result = game._game_result()
                 if result:
                     game.game_over = True
                     game.move_log.append(f"** Game over: {result} **")
                 data = board_to_json(game.board)
                 data['move_log'] = game.move_log[-50:]
                 data['move_log_offset'] = max(0, len(game.move_log) - 50)
-                data['score_history'] = game.score_history
+                data['score_history'] = list(game.score_history)
                 data['game_over'] = game.game_over
             self._send_json({'ok': True, **data})
 
         elif path == '/api/ai-move':
-            depth = body.get('depth', 0)
-            time_limit = body.get('time_limit', 30000)  # ms, default 30s
+            try:
+                depth = max(0, min(10, int(body.get('depth', 0))))
+                time_limit = max(0, int(body.get('time_limit', 30000)))
+            except (TypeError, ValueError):
+                self._send_json({'ok': False, 'error': 'Invalid depth or time_limit'}, status=400)
+                return
             with game_lock:
                 if game.game_over:
                     self._send_json({'ok': False, 'error': 'Game is over'})
@@ -391,35 +464,33 @@ class GameHandler(BaseHTTPRequestHandler):
                 time_s = f" {search_ms}ms" if search_ms else ""
                 entry = f"{game.half_move}. {side}: {pname} {_sq(fr,fc)}-{_sq(tr,tc)}{promo_s}{depth_s}{time_s}"
                 game.move_log.append(entry)
-                result = board_to_json(game.board)['game_result']
+                result = game._game_result()
                 if result:
                     game.game_over = True
                     game.move_log.append(f"** Game over: {result} **")
                 data = board_to_json(game.board)
                 data['move_log'] = game.move_log[-50:]
                 data['move_log_offset'] = max(0, len(game.move_log) - 50)
-                data['score_history'] = game.score_history
+                data['score_history'] = list(game.score_history)
                 data['game_over'] = game.game_over
                 data['last_move'] = {'from': [fr, fc], 'to': [tr, tc]}
             self._send_json({'ok': True, **data})
 
         elif path == '/api/undo':
             with game_lock:
-                if USE_RUST:
-                    ok = game.board.undo()
-                else:
-                    ok = bool(game.board.move_history)
-                    if ok:
-                        game.board.undo_move()
-                if ok:
-                    if game.move_log:
-                        game.move_log.pop()
-                    if len(game.score_history) > 1:
-                        game.score_history.pop()
-                    if game.half_move > 0:
-                        game.half_move -= 1
-                    game.game_over = False
-                    self._send_json({'ok': True})
+                # In human vs AI/random modes, undo 2 plies when returning to the human's turn
+                plies_to_undo = 1
+                if game.mode in ('human_vs_random', 'human_vs_ai'):
+                    if game.board.side_to_move == game.human_color and game.half_move >= 2:
+                        plies_to_undo = 2
+                undone = 0
+                for _ in range(plies_to_undo):
+                    if game._undo_one_ply():
+                        undone += 1
+                    else:
+                        break
+                if undone > 0:
+                    self._send_json({'ok': True, 'undone': undone})
                 else:
                     self._send_json({'ok': False, 'error': 'Nothing to undo'})
 
@@ -428,7 +499,7 @@ class GameHandler(BaseHTTPRequestHandler):
 
     def do_OPTIONS(self):
         self.send_response(204)
-        self.send_header('Access-Control-Allow-Origin', '*')
+        self._send_cors_if_local()
         self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
         self.send_header('Access-Control-Allow-Headers', 'Content-Type')
         self.end_headers()
@@ -445,7 +516,7 @@ def _build_game_record():
     lines.append(f"# Taikyoku Shogi Game Record")
     lines.append(f"# Date: {game.game_start_time}")
     lines.append(f"# Mode: {game.mode}")
-    result = board_to_json(game.board).get('game_result')
+    result = game._game_result()
     lines.append(f"# Result: {result or 'in progress'}")
     lines.append(f"# Moves: {game.half_move}")
     lines.append(f"# Final score (Black perspective): {game._score()}")
@@ -537,7 +608,7 @@ body {
 .board {
     display: grid;
     grid-template-columns: 20px repeat(36, var(--cell));
-    grid-template-rows: repeat(36, var(--cell)) 20px;
+    grid-template-rows: 20px repeat(36, var(--cell)) 20px;
     gap: 0;
     --cell: 28px;
     font-size: 8px;
@@ -903,10 +974,16 @@ function renderBoard(state) {
     document.getElementById('info-black').textContent = state.black_pieces;
     document.getElementById('info-white').textContent = state.white_pieces;
     document.getElementById('info-result').textContent = state.game_result || '-';
-    // Move log
+    // Move log (safe DOM creation, no innerHTML)
     const logEl = document.getElementById('move-log');
     if (state.move_log) {
-        logEl.innerHTML = state.move_log.map(e => `<div class="entry">${e}</div>`).join('');
+        logEl.textContent = '';
+        for (const e of state.move_log) {
+            const div = document.createElement('div');
+            div.className = 'entry';
+            div.textContent = e;
+            logEl.appendChild(div);
+        }
         logEl.scrollTop = logEl.scrollHeight;
     }
     // Status
@@ -1016,17 +1093,39 @@ function drawScoreGraph(scores) {
     }
 }
 
+let isBusy = false;
+let pendingAiTimer = null;
+const pieceInfoCache = new Map();
+let pieceInfoSeq = 0;
+
+function cancelPendingAi() {
+    if (pendingAiTimer) {
+        clearTimeout(pendingAiTimer);
+        pendingAiTimer = null;
+    }
+}
+
+function closePromoDialog() {
+    pendingPromo = null;
+    document.getElementById('promo-dialog').classList.remove('show');
+    document.getElementById('overlay').classList.remove('show');
+}
+
 async function fetchState() {
     const res = await fetch('/api/state');
     const data = await res.json();
     gameMode = data.mode;
     humanColor = data.human_color;
+    const modeEl = document.getElementById('mode-select');
+    const colorEl = document.getElementById('color-select');
+    if (modeEl && data.mode) modeEl.value = data.mode;
+    if (colorEl && data.human_color !== undefined) colorEl.value = String(data.human_color);
     renderBoard(data);
 }
 
 async function onCellClick(r, c) {
-    if (!boardState) return;
-    if (boardState.game_result) return;
+    if (!boardState || isBusy) return;
+    if (boardState.game_result || boardState.game_over) return;
 
     // In non-human modes, clicks do nothing
     if (gameMode === 'random_vs_random' || gameMode === 'ai_vs_ai') return;
@@ -1045,7 +1144,7 @@ async function onCellClick(r, c) {
             pendingPromo = {from: selectedSq, to: [r, c]};
             const piece = boardState.board[selectedSq[0]][selectedSq[1]];
             document.getElementById('promo-text').textContent =
-                `${piece.name} (${piece.piece}) captures and can promote.`;
+                `${piece.name} (${piece.piece}) can promote.`;
             document.getElementById('promo-dialog').classList.add('show');
             document.getElementById('overlay').classList.add('show');
             return;
@@ -1081,15 +1180,30 @@ async function onCellHover(r, c) {
 }
 
 async function showPieceInfo(abbrev) {
-    const res = await fetch(`/api/piece-info?abbrev=${encodeURIComponent(abbrev)}`);
-    const info = await res.json();
-    let html = `<div class="piece-name">${info.name}</div>`;
-    html += `<div class="piece-detail">Abbrev: ${info.abbrev}</div>`;
-    html += `<div class="piece-detail">Value: ${info.value}</div>`;
-    if (info.promotes_to) html += `<div class="piece-detail">Promotes to: ${info.promotes_to}</div>`;
-    html += `<div class="piece-detail">Slides: ${info.slide_directions} dirs, Jumps: ${info.jump_destinations}</div>`;
-    if (info.specials.length > 0) html += `<div class="piece-detail">Special: ${info.specials.join(', ')}</div>`;
-    document.getElementById('piece-info-content').innerHTML = html;
+    const seq = ++pieceInfoSeq;
+    let info = pieceInfoCache.get(abbrev);
+    if (!info) {
+        const res = await fetch(`/api/piece-info?abbrev=${encodeURIComponent(abbrev)}`);
+        info = await res.json();
+        pieceInfoCache.set(abbrev, info);
+    }
+    if (seq !== pieceInfoSeq) return;
+    const container = document.getElementById('piece-info-content');
+    container.textContent = '';
+    const addLine = (cls, text) => {
+        const d = document.createElement('div');
+        d.className = cls;
+        d.textContent = text;
+        container.appendChild(d);
+    };
+    addLine('piece-name', info.name);
+    addLine('piece-detail', `Abbrev: ${info.abbrev}`);
+    addLine('piece-detail', `Value: ${info.value}`);
+    if (info.promotes_to) addLine('piece-detail', `Promotes to: ${info.promotes_to}`);
+    addLine('piece-detail', `Slides: ${info.slide_directions} dirs, Jumps: ${info.jump_destinations}`);
+    if (info.specials && info.specials.length > 0) {
+        addLine('piece-detail', `Special: ${info.specials.join(', ')}`);
+    }
 }
 
 async function doPromo(yes) {
@@ -1107,52 +1221,72 @@ function getAiDepth() {
 }
 
 function isHumanMode() {
-    const mode = document.getElementById('mode-select').value;
-    return mode === 'human_vs_random' || mode === 'human_vs_ai';
+    return gameMode === 'human_vs_random' || gameMode === 'human_vs_ai';
 }
 
 async function makeMove(fr, fc, tr, tc, promotion) {
-    const res = await fetch('/api/move', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({from: [fr, fc], to: [tr, tc], promotion})
-    });
-    const data = await res.json();
-    if (data.ok) {
-        lastMove = {from: [fr, fc], to: [tr, tc]};
-        selectedSq = null;
-        legalMoves = [];
-        renderBoard(data);
-        // Trigger AI/random response after short delay
-        if (!data.game_result && isHumanMode()) {
-            document.getElementById('status').textContent = 'Thinking...';
-            setTimeout(aiMove, 100);
+    if (isBusy) return;
+    isBusy = true;
+    try {
+        const res = await fetch('/api/move', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({from: [fr, fc], to: [tr, tc], promotion})
+        });
+        const data = await res.json();
+        if (data.ok) {
+            lastMove = {from: [fr, fc], to: [tr, tc]};
+            selectedSq = null;
+            legalMoves = [];
+            renderBoard(data);
+            // Trigger AI/random response after short delay
+            if (!data.game_result && !data.game_over && isHumanMode()) {
+                document.getElementById('status').textContent = 'Thinking...';
+                cancelPendingAi();
+                pendingAiTimer = setTimeout(() => {
+                    pendingAiTimer = null;
+                    aiMove();
+                }, 100);
+            }
+        } else if (data.error) {
+            document.getElementById('status').textContent = data.error;
         }
+    } finally {
+        isBusy = false;
     }
 }
 
 async function aiMove() {
-    if (boardState && boardState.game_result) return;
-    const mode = document.getElementById('mode-select').value;
-    let depth = 0;
-    if (mode === 'human_vs_ai' || mode === 'ai_vs_ai') {
-        depth = getAiDepth();
-    }
-    // Time limit: 30s for depth <= 3, 60s for depth 4-5
-    const timeLimit = depth >= 4 ? 60000 : 30000;
-    document.getElementById('status').textContent = depth > 0
-        ? `Searching depth ${depth}...` : 'Thinking...';
-    const res = await fetch('/api/ai-move', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({depth, time_limit: timeLimit})
-    });
-    const data = await res.json();
-    if (data.ok && data.last_move) {
-        lastMove = data.last_move;
-        selectedSq = null;
-        legalMoves = [];
-        renderBoard(data);
+    if (isBusy) return;
+    if (boardState && (boardState.game_result || boardState.game_over)) return;
+    isBusy = true;
+    try {
+        let depth = 0;
+        if (gameMode === 'human_vs_ai' || gameMode === 'ai_vs_ai') {
+            depth = getAiDepth();
+        }
+        // Time limit: 30s for depth <= 3, 60s for depth 4-5
+        const timeLimit = depth >= 4 ? 60000 : 30000;
+        document.getElementById('status').textContent = depth > 0
+            ? `Searching depth ${depth}...` : 'Thinking...';
+        const res = await fetch('/api/ai-move', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({depth, time_limit: timeLimit})
+        });
+        const data = await res.json();
+        if (data.ok && data.last_move) {
+            lastMove = data.last_move;
+            selectedSq = null;
+            legalMoves = [];
+            renderBoard(data);
+        } else {
+            stopAuto();
+            document.getElementById('status').textContent = data.error || 'AI move failed';
+            await fetchState();
+        }
+    } finally {
+        isBusy = false;
     }
 }
 
@@ -1160,10 +1294,12 @@ async function newGame() {
     const mode = document.getElementById('mode-select').value;
     const color = parseInt(document.getElementById('color-select').value);
     stopAuto();
+    cancelPendingAi();
+    closePromoDialog();
     lastMove = null;
     selectedSq = null;
     legalMoves = [];
-    const res = await fetch('/api/new-game', {
+    await fetch('/api/new-game', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({mode, human_color: color})
@@ -1172,11 +1308,17 @@ async function newGame() {
 
     // If human plays White, trigger opponent's first move
     if (isHumanMode() && color === 1) {
-        setTimeout(aiMove, 300);
+        pendingAiTimer = setTimeout(() => {
+            pendingAiTimer = null;
+            aiMove();
+        }, 300);
     }
 }
 
 async function undoMove() {
+    stopAuto();
+    cancelPendingAi();
+    closePromoDialog();
     await fetch('/api/undo', {method: 'POST'});
     lastMove = null;
     selectedSq = null;
@@ -1219,18 +1361,21 @@ function stopAuto() {
 
 async function autoTick() {
     if (!autoPlay) return;
-    if (boardState && boardState.game_result) { stopAuto(); return; }
+    if (boardState && (boardState.game_result || boardState.game_over)) { stopAuto(); return; }
 
-    const mode = document.getElementById('mode-select').value;
-    if (mode === 'random_vs_random' || mode === 'ai_vs_ai') {
+    if (gameMode === 'random_vs_random' || gameMode === 'ai_vs_ai') {
         await aiMove();
-    } else if (mode === 'human_vs_random' || mode === 'human_vs_ai') {
+    } else if (gameMode === 'human_vs_random' || gameMode === 'human_vs_ai') {
         // Only auto-move if it's AI's turn
         if (boardState && boardState.side_to_move !== humanColor) {
             await aiMove();
         }
     }
 
+    if (!autoPlay || (boardState && (boardState.game_result || boardState.game_over))) {
+        stopAuto();
+        return;
+    }
     const speed = parseInt(document.getElementById('speed').value);
     document.getElementById('speed-label').textContent = speed + 'ms';
     autoTimer = setTimeout(autoTick, speed);
@@ -1256,11 +1401,18 @@ fetchState();
 # Main
 # ============================================================
 def main():
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else int(os.environ.get("PORT", 3939))
-    server = HTTPServer(('0.0.0.0', port), GameHandler)
+    parser = argparse.ArgumentParser(description="Taikyoku Shogi Web GUI")
+    parser.add_argument("port", nargs="?", type=int, default=int(os.environ.get("PORT", 3939)),
+                        help="Port to listen on (default: 3939 or $PORT)")
+    parser.add_argument("--host", default=os.environ.get("HOST", "127.0.0.1"),
+                        help="Bind address (default: 127.0.0.1; use 0.0.0.0 for LAN access)")
+    args = parser.parse_args()
+
+    server = ThreadingHTTPServer((args.host, args.port), GameHandler)
     server.daemon_threads = True
+    display_host = "localhost" if args.host in ("127.0.0.1", "0.0.0.0") else args.host
     print(f"Taikyoku Shogi Web GUI")
-    print(f"Open http://localhost:{port} in your browser")
+    print(f"Listening on {args.host}:{args.port} — open http://{display_host}:{args.port} in your browser")
     print(f"Press Ctrl+C to stop")
     try:
         server.serve_forever()

@@ -162,12 +162,33 @@ function handle({method, path, query, body}) {
         return data;
     }
     if (method === 'POST' && path === '/api/undo') {
-        if (!b.undo()) return {ok: false, error: 'Nothing to undo'};
-        game.move_log.pop();
-        if (game.score_history.length > 1) game.score_history.pop();
-        if (game.half_move > 0) game.half_move -= 1;
-        game.game_over = false;
-        return {ok: true};
+        const undoOne = () => {
+            while (game.move_log.length > 0 && (
+                game.move_log[game.move_log.length - 1].startsWith('** Game over:') ||
+                game.move_log[game.move_log.length - 1] === 'No legal moves - stalemate'
+            )) {
+                game.move_log.pop();
+            }
+            if (!b.undo()) return false;
+            game.move_log.pop();
+            if (game.record.length > 0) game.record.pop();
+            if (game.score_history.length > 1) game.score_history.pop();
+            if (game.half_move > 0) game.half_move -= 1;
+            game.game_over = false;
+            return true;
+        };
+        let plies = 1;
+        if (game.mode === 'human_vs_random' || game.mode === 'human_vs_ai') {
+            if (b.side_to_move === game.human_color && game.half_move >= 2) {
+                plies = 2;
+            }
+        }
+        let undone = 0;
+        for (let i = 0; i < plies; i++) {
+            if (undoOne()) undone++;
+            else break;
+        }
+        return undone > 0 ? {ok: true, undone} : {ok: false, error: 'Nothing to undo'};
     }
     return null;
 }
