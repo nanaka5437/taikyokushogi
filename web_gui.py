@@ -1553,7 +1553,7 @@ def main():
     server.daemon_threads = True
     display_host = "localhost" if args.host in ("127.0.0.1", "0.0.0.0") else args.host
     print(f"Taikyoku Shogi Web GUI")
-    print(f"Listening on {args.host}:{args.port} — open http://{display_host}:{args.port} in your browser")
+    print(f"Listening on {args.host}:{args.port} - open http://{display_host}:{args.port} in your browser")
     print(f"Press Ctrl+C to stop")
     try:
         server.serve_forever()
