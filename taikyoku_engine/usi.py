@@ -124,10 +124,15 @@ class USIHandler:
 
         # Apply moves
         if moves_idx < len(args) and args[moves_idx] == 'moves':
-            for move_str in args[moves_idx + 1:]:
+            for n, move_str in enumerate(args[moves_idx + 1:], 1):
                 move = _parse_move_str(move_str, self.board)
-                if move:
-                    self.board.apply_move(move)
+                if move is None:
+                    # Stop here: applying later moves to a different position
+                    # would silently desynchronize the engine from the GUI.
+                    self._send(f"info string illegal or unparsable move #{n}: {move_str}"
+                               f" (ignored it and all later moves)")
+                    break
+                self.board.apply_move(move)
 
     def _cmd_go(self, args):
         depth = self.default_depth
