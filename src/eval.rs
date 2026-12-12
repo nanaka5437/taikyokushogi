@@ -2,7 +2,7 @@ use crate::types::*;
 use crate::pieces;
 use crate::board::Board;
 
-pub const MATE_SCORE: i32 = 1_000_000;
+pub const MATE_SCORE: i32 = 50_000_000;
 
 /// Material score from Black's perspective.
 pub fn material_score(board: &Board) -> i32 {
