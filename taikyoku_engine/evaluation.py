@@ -6,7 +6,7 @@ from .pieces import (
 from .board import TaikyokuBoard
 
 # Large value representing a won/lost position
-MATE_SCORE = 1_000_000
+MATE_SCORE = 50_000_000
 
 
 def evaluate(board: TaikyokuBoard) -> int:

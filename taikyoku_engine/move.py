@@ -1,5 +1,7 @@
 """Move representation for Taikyoku Shogi."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 
 
