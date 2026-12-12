@@ -14,6 +14,32 @@ use crate::types::*;
 use crate::pieces;
 use crate::board::Board;
 
+/// Reject positions that exceed the board's fixed-size piece and royal lists,
+/// which would otherwise be truncated silently.
+fn check_capacity(board: &Board) -> Result<(), String> {
+    let mut pieces_per_side = [0usize; 2];
+    let mut royals_per_side = [0usize; 2];
+    for &cell in board.cells.iter() {
+        if cell == EMPTY_CELL { continue; }
+        let c = cell_color(cell) as usize;
+        pieces_per_side[c] += 1;
+        if pieces::is_royal(cell_piece(cell)) {
+            royals_per_side[c] += 1;
+        }
+    }
+    for (c, name) in [(BLACK as usize, "Black"), (WHITE as usize, "White")] {
+        if pieces_per_side[c] > MAX_PIECES_PER_SIDE {
+            return Err(format!("{} has {} pieces, at most {} allowed",
+                               name, pieces_per_side[c], MAX_PIECES_PER_SIDE));
+        }
+        if royals_per_side[c] > MAX_ROYALS {
+            return Err(format!("{} has {} royal pieces, at most {} allowed",
+                               name, royals_per_side[c], MAX_ROYALS));
+        }
+    }
+    Ok(())
+}
+
 /// Encode a board position as a TSFEN string.
 pub fn to_tsfen(board: &Board) -> String {
     let mut ranks = Vec::with_capacity(BOARD_SIZE);
@@ -58,6 +84,7 @@ pub fn from_tsfen(tsfen: &str) -> Result<Board, String> {
         decode_rank(&mut board, r, rank)?;
     }
 
+    check_capacity(&board)?;
     board.rebuild_lists_pub();
     Ok(board)
 }
