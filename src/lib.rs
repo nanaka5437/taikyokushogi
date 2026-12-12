@@ -235,7 +235,8 @@ impl Move {
     }
 
     /// Access the internal move representation.
-    pub fn raw(&self) -> &types::Move {
+    #[allow(dead_code)]
+    pub(crate) fn raw(&self) -> &types::Move {
         &self.inner
     }
 }
@@ -363,8 +364,11 @@ impl Board {
         self.inner.no_progress_plies
     }
 
-    /// Get the piece at `(row, col)`, or `None` if empty.
+    /// Get the piece at `(row, col)`, or `None` if empty or out of bounds.
     pub fn get(&self, row: usize, col: usize) -> Option<Piece> {
+        if row >= BOARD_SIZE || col >= BOARD_SIZE {
+            return None;
+        }
         let sq = types::sq_index(row, col);
         let cell = self.inner.cells[sq];
         if cell == types::EMPTY_CELL {

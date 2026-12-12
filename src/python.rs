@@ -24,6 +24,9 @@ impl PyBoard {
     }
 
     fn at(&self, row: usize, col: usize) -> Option<(String, u8)> {
+        if row >= BOARD_SIZE || col >= BOARD_SIZE {
+            return None;
+        }
         let sq = sq_index(row, col);
         let cell = self.inner.cells[sq];
         if cell == EMPTY_CELL {
@@ -51,6 +54,9 @@ impl PyBoard {
     }
 
     fn piece_positions(&self, py: Python, color: u8) -> PyResult<PyObject> {
+        if color >= 2 {
+            return Err(pyo3::exceptions::PyValueError::new_err("color must be 0 (BLACK) or 1 (WHITE)"));
+        }
         let dict = PyDict::new(py);
         let c = color as usize;
         for i in 0..self.inner.piece_list_len[c] {
@@ -66,6 +72,9 @@ impl PyBoard {
     }
 
     fn royal_positions(&self, py: Python, color: u8) -> PyResult<PyObject> {
+        if color >= 2 {
+            return Err(pyo3::exceptions::PyValueError::new_err("color must be 0 (BLACK) or 1 (WHITE)"));
+        }
         let list = PyList::empty(py);
         let c = color as usize;
         for i in 0..self.inner.royal_count[c] {
@@ -146,6 +155,9 @@ impl PyBoard {
     }
 
     fn moves_from_py(&self, py: Python, r: usize, c: usize) -> PyResult<PyObject> {
+        if r >= BOARD_SIZE || c >= BOARD_SIZE {
+            return Ok(PyList::empty(py).into());
+        }
         let sq = sq_index(r, c) as u16;
         let moves = movegen::generate_legal_moves(&self.inner);
         let list = PyList::empty(py);
@@ -293,7 +305,5 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("BOARD_SIZE", BOARD_SIZE)?;
     m.add("BLACK", BLACK)?;
     m.add("WHITE", WHITE)?;
-    // Aliases so web_gui.py works with both old and new function names
-    m.add_function(pyo3::wrap_pyfunction!(piece_name_py, m)?)?;
     Ok(())
 }
