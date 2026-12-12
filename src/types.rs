@@ -123,6 +123,7 @@ pub struct Movement {
 pub enum HookType {
     Orthogonal,
     Diagonal,
+    ForwardDiagonal,
 }
 
 impl Movement {
