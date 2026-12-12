@@ -109,8 +109,10 @@ function handle({method, path, query, body}) {
         };
     }
     if (method === 'GET' && path === '/api/moves') {
-        const r = parseInt(query.r ?? '-1'), c = parseInt(query.c ?? '-1');
-        if (r < 0 || c < 0) return {moves: [], from: [r, c]};
+        const r = parseInt(query.r ?? '-1', 10), c = parseInt(query.c ?? '-1', 10);
+        if (!Number.isInteger(r) || !Number.isInteger(c) || r < 0 || r >= 36 || c < 0 || c >= 36) {
+            return {moves: [], from: [r, c]};
+        }
         return {moves: JSON.parse(b.moves_from_json(r, c)), from: [r, c]};
     }
     if (method === 'GET' && path === '/api/piece-info') {
@@ -125,10 +127,26 @@ function handle({method, path, query, body}) {
     }
     if (method === 'POST' && path === '/api/move') {
         if (game.game_over) return {ok: false, error: 'Game is over'};
-        const [fr, fc] = body.from, [tr, tc] = body.to;
+        if (!Array.isArray(body?.from) || body.from.length !== 2 ||
+            !Array.isArray(body?.to) || body.to.length !== 2) {
+            return {ok: false, error: 'Invalid move coordinates'};
+        }
+        const [fr, fc] = body.from.map(Number), [tr, tc] = body.to.map(Number);
+        if (![fr, fc, tr, tc].every(n => Number.isInteger(n) && n >= 0 && n < 36)) {
+            return {ok: false, error: 'Coordinates out of range'};
+        }
         const promotion = !!body.promotion;
         const isIgui = typeof body.is_igui === 'boolean' ? body.is_igui : undefined;
-        const mid = Array.isArray(body.mid) && body.mid.length === 2 ? body.mid : null;
+        let mid = null;
+        if (body.mid !== undefined && body.mid !== null) {
+            if (!Array.isArray(body.mid) || body.mid.length !== 2) {
+                return {ok: false, error: 'Invalid mid coordinates'};
+            }
+            mid = body.mid.map(Number);
+            if (!mid.every(n => Number.isInteger(n) && n >= 0 && n < 36)) {
+                return {ok: false, error: 'Mid coordinates out of range'};
+            }
+        }
         const side = b.side_to_move === BLACK ? 'Black' : 'White';
         const pname = b.piece_at(fr, fc) ?? '?';
         const ok = b.apply_move_ext(fr, fc, tr, tc, promotion, isIgui, mid ? mid[0] : undefined, mid ? mid[1] : undefined);
@@ -181,11 +199,11 @@ function handle({method, path, query, body}) {
 }
 
 self.onmessage = async (e) => {
-    await ready;
-    if (!game) game = new GameState();
     const {id, path} = e.data;
     let reply;
     try {
+        await ready;
+        if (!game) game = new GameState();
         const result = handle(e.data);
         if (result === null) {
             reply = {id, status: 404, body: 'Not found', contentType: 'text/plain'};
