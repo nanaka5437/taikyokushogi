@@ -89,12 +89,34 @@ impl PyBoard {
             .map_err(|e| pyo3::exceptions::PyValueError::new_err(e))
     }
 
+    #[pyo3(signature = (from_r, from_c, to_r, to_c, promotion, is_igui=None, mid_r=None, mid_c=None))]
     fn apply_move_py(&mut self, from_r: usize, from_c: usize,
-                     to_r: usize, to_c: usize, promotion: bool) -> bool {
+                     to_r: usize, to_c: usize, promotion: bool,
+                     is_igui: Option<bool>, mid_r: Option<usize>, mid_c: Option<usize>) -> bool {
+        if from_r >= BOARD_SIZE || from_c >= BOARD_SIZE
+            || to_r >= BOARD_SIZE || to_c >= BOARD_SIZE {
+            return false;
+        }
+        let target_mid = match (mid_r, mid_c) {
+            (Some(mr), Some(mc)) => {
+                if mr >= BOARD_SIZE || mc >= BOARD_SIZE { return false; }
+                Some(sq_index(mr, mc) as u16)
+            }
+            (None, None) => None,
+            _ => return false,
+        };
         let from_sq = sq_index(from_r, from_c) as u16;
         let to_sq = sq_index(to_r, to_c) as u16;
         for m in &movegen::generate_legal_moves(&self.inner) {
             if m.from_sq == from_sq && m.to_sq == to_sq && m.promotion == promotion {
+                if let Some(ig) = is_igui {
+                    if m.is_igui != ig { continue; }
+                }
+                if let Some(msq) = target_mid {
+                    if m.mid_sq != msq { continue; }
+                } else if is_igui == Some(false) && m.mid_sq != INVALID_SQ {
+                    continue;
+                }
                 self.inner.apply_move(m);
                 return true;
             }
@@ -113,6 +135,10 @@ impl PyBoard {
             d.set_item("to", vec![m.to_sq as usize / BOARD_SIZE, m.to_sq as usize % BOARD_SIZE])?;
             d.set_item("promotion", m.promotion)?;
             d.set_item("is_igui", m.is_igui)?;
+            let mid_opt = if m.mid_sq != INVALID_SQ {
+                Some(vec![m.mid_sq as usize / BOARD_SIZE, m.mid_sq as usize % BOARD_SIZE])
+            } else { None };
+            d.set_item("mid", mid_opt)?;
             d.set_item("captured", if m.captured_piece != 0 { Some(pieces::abbrev(m.captured_piece)) } else { None })?;
             list.append(d)?;
         }
@@ -126,12 +152,16 @@ impl PyBoard {
         let mut seen = std::collections::HashSet::new();
         for m in &moves {
             if m.from_sq == sq {
-                let key = (m.to_sq, m.promotion, m.is_igui);
+                let key = (m.to_sq, m.promotion, m.is_igui, m.mid_sq);
                 if seen.insert(key) {
                     let d = PyDict::new(py);
                     d.set_item("to", vec![m.to_sq as usize / BOARD_SIZE, m.to_sq as usize % BOARD_SIZE])?;
                     d.set_item("promotion", m.promotion)?;
                     d.set_item("is_igui", m.is_igui)?;
+                    let mid_opt = if m.mid_sq != INVALID_SQ {
+                        Some(vec![m.mid_sq as usize / BOARD_SIZE, m.mid_sq as usize % BOARD_SIZE])
+                    } else { None };
+                    d.set_item("mid", mid_opt)?;
                     d.set_item("captured", if m.captured_piece != 0 { Some(pieces::name(m.captured_piece)) } else { None })?;
                     list.append(d)?;
                 }
@@ -157,6 +187,47 @@ impl PyBoard {
              m.to_sq as usize / BOARD_SIZE, m.to_sq as usize % BOARD_SIZE, m.promotion)
         });
         (mv, result.score, result.nodes, result.time_ms)
+    }
+
+    fn random_move_info_py(&self, py: Python) -> PyResult<Option<PyObject>> {
+        let moves = movegen::generate_legal_moves(&self.inner);
+        if moves.is_empty() { return Ok(None); }
+        use rand::Rng;
+        let idx = rand::thread_rng().gen_range(0..moves.len());
+        let m = &moves[idx];
+        let d = PyDict::new(py);
+        d.set_item("from", vec![m.from_sq as usize / BOARD_SIZE, m.from_sq as usize % BOARD_SIZE])?;
+        d.set_item("to", vec![m.to_sq as usize / BOARD_SIZE, m.to_sq as usize % BOARD_SIZE])?;
+        d.set_item("promotion", m.promotion)?;
+        d.set_item("is_igui", m.is_igui)?;
+        let mid_opt = if m.mid_sq != INVALID_SQ {
+            Some(vec![m.mid_sq as usize / BOARD_SIZE, m.mid_sq as usize % BOARD_SIZE])
+        } else { None };
+        d.set_item("mid", mid_opt)?;
+        Ok(Some(d.into()))
+    }
+
+    fn search_info_py(&mut self, py: Python, depth: u32, time_limit_ms: u64) -> PyResult<PyObject> {
+        let result = search::search(&mut self.inner, depth, time_limit_ms);
+        let out = PyDict::new(py);
+        if let Some(m) = result.best_move {
+            let d = PyDict::new(py);
+            d.set_item("from", vec![m.from_sq as usize / BOARD_SIZE, m.from_sq as usize % BOARD_SIZE])?;
+            d.set_item("to", vec![m.to_sq as usize / BOARD_SIZE, m.to_sq as usize % BOARD_SIZE])?;
+            d.set_item("promotion", m.promotion)?;
+            d.set_item("is_igui", m.is_igui)?;
+            let mid_opt = if m.mid_sq != INVALID_SQ {
+                Some(vec![m.mid_sq as usize / BOARD_SIZE, m.mid_sq as usize % BOARD_SIZE])
+            } else { None };
+            d.set_item("mid", mid_opt)?;
+            out.set_item("move", d)?;
+        } else {
+            out.set_item("move", py.None())?;
+        }
+        out.set_item("score", result.score)?;
+        out.set_item("nodes", result.nodes)?;
+        out.set_item("time_ms", result.time_ms)?;
+        Ok(out.into())
     }
 
     fn display(&self) -> String { self.inner.display() }

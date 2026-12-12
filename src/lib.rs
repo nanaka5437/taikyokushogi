@@ -216,6 +216,15 @@ impl Move {
         self.inner.is_igui
     }
 
+    /// Intermediate square (for Lion 2-step mid-capture or igui target), if any.
+    pub fn mid(&self) -> Option<Square> {
+        if self.inner.mid_sq != types::INVALID_SQ {
+            Some(Square::from_index(self.inner.mid_sq as usize))
+        } else {
+            None
+        }
+    }
+
     /// The captured piece's abbreviation, if any.
     pub fn captured(&self) -> Option<&'static str> {
         if self.inner.captured_piece != 0 {
@@ -233,7 +242,17 @@ impl Move {
 
 impl std::fmt::Display for Move {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "{}->{}", self.from(), self.to())?;
+        if self.is_igui() {
+            if let Some(mid) = self.mid() {
+                write!(f, "{}!{}", self.from(), mid)?;
+            } else {
+                write!(f, "{}!{}", self.from(), self.to())?;
+            }
+        } else if let Some(mid) = self.mid() {
+            write!(f, "{}->{}->{}", self.from(), mid, self.to())?;
+        } else {
+            write!(f, "{}->{}", self.from(), self.to())?;
+        }
         if self.is_promotion() { write!(f, "+")?; }
         Ok(())
     }
@@ -405,11 +424,46 @@ impl Board {
     /// ```
     pub fn apply_by_coord(&mut self, from_row: usize, from_col: usize,
                           to_row: usize, to_col: usize, promotion: bool) -> bool {
+        self.apply_by_coord_ext(from_row, from_col, to_row, to_col, promotion, None, None)
+    }
+
+    /// Apply a move specified by coordinates with optional `is_igui` and `mid` disambiguation.
+    pub fn apply_by_coord_ext(
+        &mut self,
+        from_row: usize,
+        from_col: usize,
+        to_row: usize,
+        to_col: usize,
+        promotion: bool,
+        is_igui: Option<bool>,
+        mid: Option<(usize, usize)>,
+    ) -> bool {
+        if from_row >= BOARD_SIZE || from_col >= BOARD_SIZE
+            || to_row >= BOARD_SIZE || to_col >= BOARD_SIZE {
+            return false;
+        }
+        let target_mid = match mid {
+            Some((mr, mc)) => {
+                if mr >= BOARD_SIZE || mc >= BOARD_SIZE {
+                    return false;
+                }
+                Some(types::sq_index(mr, mc) as u16)
+            }
+            None => None,
+        };
         let from_sq = types::sq_index(from_row, from_col) as u16;
         let to_sq = types::sq_index(to_row, to_col) as u16;
         let moves = movegen::generate_legal_moves(&self.inner);
         for m in &moves {
             if m.from_sq == from_sq && m.to_sq == to_sq && m.promotion == promotion {
+                if let Some(ig) = is_igui {
+                    if m.is_igui != ig { continue; }
+                }
+                if let Some(msq) = target_mid {
+                    if m.mid_sq != msq { continue; }
+                } else if is_igui == Some(false) && m.mid_sq != types::INVALID_SQ {
+                    continue;
+                }
                 self.inner.apply_move(m);
                 return true;
             }

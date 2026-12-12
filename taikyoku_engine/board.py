@@ -103,11 +103,11 @@ class TaikyokuBoard:
             undo['mid_cell'] = self.board[mr][mc]
             self.remove_piece(mr, mc)
 
-        # Handle igui (capture without moving)
+        # Handle igui (target square was already captured via move.mid_sq; piece stays at from_sq)
         if move.is_igui:
-            captured_cell = self.board[tr][tc]
-            undo['to_cell'] = captured_cell
-            self.remove_piece(tr, tc)
+            if move.mid_sq is None and move.to_sq != move.from_sq:
+                undo['to_cell'] = self.board[tr][tc]
+                self.remove_piece(tr, tc)
             # Piece stays in place but may promote
             if move.promotion and piece in PROMOTES_TO:
                 new_piece = PROMOTES_TO[piece]
@@ -161,8 +161,13 @@ class TaikyokuBoard:
             self.remove_piece(fr, fc)
             from_piece, from_color = undo['from_cell']
             self.set_piece(fr, fc, from_piece, from_color)
-            # Restore captured piece at to
-            if undo['to_cell'] is not None:
+            # Restore captured adjacent piece at mid_sq (or to_sq if legacy)
+            if move.mid_sq is not None and 'mid_cell' in undo:
+                mr, mc = move.mid_sq
+                if undo['mid_cell'] is not None:
+                    mp, mcol = undo['mid_cell']
+                    self.set_piece(mr, mc, mp, mcol)
+            elif move.to_sq != move.from_sq and undo['to_cell'] is not None:
                 tp, tc_col = undo['to_cell']
                 self.set_piece(tr, tc, tp, tc_col)
             return

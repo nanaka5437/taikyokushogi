@@ -169,44 +169,67 @@ def _perft(board, depth):
 
 
 def _parse_move_str(move_str, board):
-    """Parse a move string like '18a17a' or '18a17a+' into a Move object."""
+    """Parse a move string into a Move object.
+
+    Supported formats:
+    - Standard: '<from><to>[+]' (e.g. '18a17a', '18a17a+')
+    - Igui:     '<from>!<target>[+]' (e.g. '18a!18b', '18a!18b+')
+    - 2-step:   '<from>,<mid>,<to>[+]' (e.g. '18a,18b,18c')
+    """
     promo = move_str.endswith('+')
     if promo:
         move_str = move_str[:-1]
 
-    # Split into from and to squares
-    # Find the split point - look for second digit sequence
-    # Format: <file><rank><file><rank>
-    # This is tricky because files are numbers and ranks are letters
-    # Let's try to split by finding letter boundaries
-    i = 0
-    # Skip digits (from-file)
-    while i < len(move_str) and move_str[i].isdigit():
-        i += 1
-    # Skip letters (from-rank)
-    while i < len(move_str) and move_str[i].isalpha():
-        i += 1
-
-    from_str = move_str[:i]
-    to_str = move_str[i:]
-
+    is_igui = None
+    mid_sq = None
     try:
-        fr, fc = parse_sq_name(from_str)
-        tr, tc = parse_sq_name(to_str)
+        if '!' in move_str:
+            parts = move_str.split('!')
+            if len(parts) != 2:
+                return None
+            fr, fc = parse_sq_name(parts[0])
+            mr, mc = parse_sq_name(parts[1])
+            tr, tc = fr, fc
+            is_igui = True
+            mid_sq = (mr, mc)
+        elif ',' in move_str:
+            parts = move_str.split(',')
+            if len(parts) != 3:
+                return None
+            fr, fc = parse_sq_name(parts[0])
+            mr, mc = parse_sq_name(parts[1])
+            tr, tc = parse_sq_name(parts[2])
+            is_igui = False
+            mid_sq = (mr, mc)
+        else:
+            i = 0
+            while i < len(move_str) and move_str[i].isdigit():
+                i += 1
+            while i < len(move_str) and move_str[i].isalpha():
+                i += 1
+            from_str = move_str[:i]
+            to_str = move_str[i:]
+            fr, fc = parse_sq_name(from_str)
+            tr, tc = parse_sq_name(to_str)
     except (ValueError, IndexError):
+        return None
+
+    if not (board.is_valid(fr, fc) and board.is_valid(tr, tc)):
+        return None
+    if mid_sq is not None and not board.is_valid(mid_sq[0], mid_sq[1]):
         return None
 
     # Find the matching legal move
     moves = generate_legal_moves(board)
     for m in moves:
         if m.from_sq == (fr, fc) and m.to_sq == (tr, tc) and m.promotion == promo:
+            if is_igui is not None and m.is_igui != is_igui:
+                continue
+            if mid_sq is not None:
+                if m.mid_sq != mid_sq:
+                    continue
+            elif is_igui is False and m.mid_sq is not None:
+                continue
             return m
 
-    # Fallback: create a basic move
-    target = board.at(tr, tc)
-    return Move(
-        from_sq=(fr, fc), to_sq=(tr, tc),
-        promotion=promo,
-        captured=target[0] if target else None,
-        captured_color=target[1] if target else None,
-    )
+    return None

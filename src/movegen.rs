@@ -326,11 +326,17 @@ fn gen_igui(board: &Board, sq: usize, pt: u16, color: u8, moves: &mut Vec<Move>)
                 if may_promo {
                     // Both options (never forced since piece doesn't move to farthest rank)
                     let mut m1 = Move::simple(sq as u16, sq as u16);
+                    m1.mid_sq = nsq as u16;
+                    m1.mid_piece = cell_piece(target);
+                    m1.mid_color = cell_color(target);
                     m1.captured_piece = cell_piece(target);
                     m1.captured_color = cell_color(target);
                     m1.is_igui = true;
                     moves.push(m1);
                     let mut m2 = Move::simple(sq as u16, sq as u16);
+                    m2.mid_sq = nsq as u16;
+                    m2.mid_piece = cell_piece(target);
+                    m2.mid_color = cell_color(target);
                     m2.captured_piece = cell_piece(target);
                     m2.captured_color = cell_color(target);
                     m2.is_igui = true;
@@ -338,6 +344,9 @@ fn gen_igui(board: &Board, sq: usize, pt: u16, color: u8, moves: &mut Vec<Move>)
                     moves.push(m2);
                 } else {
                     let mut m = Move::simple(sq as u16, sq as u16);
+                    m.mid_sq = nsq as u16;
+                    m.mid_piece = cell_piece(target);
+                    m.mid_color = cell_color(target);
                     m.captured_piece = cell_piece(target);
                     m.captured_color = cell_color(target);
                     m.is_igui = true;

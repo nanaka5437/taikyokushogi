@@ -163,21 +163,34 @@ def moves_for_square(board, r, c):
     seen = set()
     for m in all_moves:
         if m.from_sq == (r, c):
-            key = (m.to_sq, m.promotion, m.is_igui)
+            key = (m.to_sq, m.promotion, m.is_igui, m.mid_sq)
             if key not in seen:
                 seen.add(key)
                 cap_name = PIECE_NAME.get(m.captured, m.captured) if m.captured else None
-                result.append({'to': list(m.to_sq), 'promotion': m.promotion,
-                               'is_igui': m.is_igui, 'captured': cap_name})
+                result.append({
+                    'to': list(m.to_sq),
+                    'promotion': m.promotion,
+                    'is_igui': m.is_igui,
+                    'mid': list(m.mid_sq) if m.mid_sq is not None else None,
+                    'captured': cap_name,
+                })
     return result
 
 
-def find_matching_move(board, fr, fc, tr, tc, promotion=False):
+def find_matching_move(board, fr, fc, tr, tc, promotion=False, is_igui=None, mid_sq=None):
     if USE_RUST:
-        return board.apply_move_py(fr, fc, tr, tc, promotion)
+        mr, mc = (mid_sq[0], mid_sq[1]) if mid_sq is not None else (None, None)
+        return board.apply_move_py(fr, fc, tr, tc, promotion, is_igui, mr, mc)
     all_moves = generate_legal_moves(board)
     for m in all_moves:
         if m.from_sq == (fr, fc) and m.to_sq == (tr, tc) and m.promotion == promotion:
+            if is_igui is not None and m.is_igui != is_igui:
+                continue
+            if mid_sq is not None:
+                if m.mid_sq != tuple(mid_sq):
+                    continue
+            elif is_igui is False and m.mid_sq is not None:
+                continue
             return m
     return None
 
@@ -292,7 +305,10 @@ class GameHandler(BaseHTTPRequestHandler):
         elif path == '/api/move':
             fr, fc = body['from']
             tr, tc = body['to']
-            promotion = body.get('promotion', False)
+            promotion = bool(body.get('promotion', False))
+            is_igui = body.get('is_igui', None)
+            mid = body.get('mid', None)
+            mr, mc = (mid[0], mid[1]) if isinstance(mid, list) and len(mid) == 2 else (None, None)
             with game_lock:
                 if game.game_over:
                     self._send_json({'ok': False, 'error': 'Game is over'})
@@ -303,13 +319,15 @@ class GameHandler(BaseHTTPRequestHandler):
                 pname = piece[0] if piece else '?'
                 promo_s = "+" if promotion else ""
                 if USE_RUST:
-                    ok = game.board.apply_move_py(fr, fc, tr, tc, promotion)
+                    ok = game.board.apply_move_py(fr, fc, tr, tc, promotion, is_igui, mr, mc)
                     if not ok:
                         game.half_move -= 1
                         self._send_json({'ok': False, 'error': 'Illegal move'})
                         return
                 else:
-                    m = find_matching_move(game.board, fr, fc, tr, tc, promotion)
+                    m = find_matching_move(game.board, fr, fc, tr, tc, promotion,
+                                           is_igui=is_igui,
+                                           mid_sq=(mr, mc) if mr is not None else None)
                     if m is None:
                         game.half_move -= 1
                         self._send_json({'ok': False, 'error': 'Illegal move'})
@@ -342,31 +360,42 @@ class GameHandler(BaseHTTPRequestHandler):
                 side = 'Black' if game.board.side_to_move == BLACK else 'White'
                 search_ms = 0
                 search_nodes = 0
+                mv_is_igui = None
+                mv_mid = None
                 if depth == 0:
                     # Random move
                     if USE_RUST:
-                        rm = game.board.random_move_py()
+                        rm = game.board.random_move_info_py()
                     else:
                         m = choose_random_move(game.board)
-                        rm = (m.from_sq[0], m.from_sq[1], m.to_sq[0], m.to_sq[1], m.promotion) if m else None
+                        rm = ({'from': list(m.from_sq), 'to': list(m.to_sq), 'promotion': m.promotion,
+                               'is_igui': m.is_igui, 'mid': list(m.mid_sq) if m.mid_sq else None}
+                              if m else None)
                     if rm is None:
                         game.half_move -= 1
                         game.game_over = True
                         game.move_log.append("No legal moves - stalemate")
                         self._send_json({'ok': False, 'error': 'No legal moves'})
                         return
-                    fr, fc, tr, tc, promotion = rm
+                    fr, fc = rm['from']
+                    tr, tc = rm['to']
+                    promotion = rm['promotion']
+                    mv_is_igui = rm.get('is_igui', False)
+                    mv_mid = rm.get('mid', None)
                 else:
                     # AI search
                     if USE_RUST:
-                        result = game.board.search_py(depth, time_limit)
-                        mv, search_score, search_nodes, search_ms = result
+                        result = game.board.search_info_py(depth, time_limit)
+                        mv = result['move']
+                        search_nodes = result['nodes']
+                        search_ms = result['time_ms']
                     else:
                         from taikyoku_engine.search import search as py_search
                         result = py_search(game.board, depth=depth, time_limit_ms=time_limit)
-                        mv = (result.best_move.from_sq[0], result.best_move.from_sq[1],
-                              result.best_move.to_sq[0], result.best_move.to_sq[1],
-                              result.best_move.promotion) if result.best_move else None
+                        bm = result.best_move
+                        mv = ({'from': list(bm.from_sq), 'to': list(bm.to_sq), 'promotion': bm.promotion,
+                               'is_igui': bm.is_igui, 'mid': list(bm.mid_sq) if bm.mid_sq else None}
+                              if bm else None)
                         search_nodes = result.nodes
                         search_ms = result.time_ms
                     if mv is None:
@@ -375,14 +404,29 @@ class GameHandler(BaseHTTPRequestHandler):
                         game.move_log.append("No legal moves - stalemate")
                         self._send_json({'ok': False, 'error': 'No legal moves'})
                         return
-                    fr, fc, tr, tc, promotion = mv
+                    fr, fc = mv['from']
+                    tr, tc = mv['to']
+                    promotion = mv['promotion']
+                    mv_is_igui = mv.get('is_igui', False)
+                    mv_mid = mv.get('mid', None)
                 piece = game.board.at(fr, fc)
                 pname = piece[0] if piece else '?'
+                mr, mc = (mv_mid[0], mv_mid[1]) if mv_mid else (None, None)
                 if USE_RUST:
-                    game.board.apply_move_py(fr, fc, tr, tc, promotion)
+                    ok = game.board.apply_move_py(fr, fc, tr, tc, promotion, mv_is_igui, mr, mc)
+                    if not ok:
+                        game.half_move -= 1
+                        self._send_json({'ok': False, 'error': 'Failed to apply AI move'})
+                        return
                 else:
-                    mm = find_matching_move(game.board, fr, fc, tr, tc, promotion)
-                    if mm: game.board.apply_move(mm)
+                    mm = find_matching_move(game.board, fr, fc, tr, tc, promotion,
+                                            is_igui=mv_is_igui,
+                                            mid_sq=(mr, mc) if mr is not None else None)
+                    if mm is None:
+                        game.half_move -= 1
+                        self._send_json({'ok': False, 'error': 'Failed to apply AI move'})
+                        return
+                    game.board.apply_move(mm)
                 promo_s = "+" if promotion else ""
                 score = game._score()
                 game.score_history.append(score)
@@ -807,6 +851,12 @@ body {
     <button onclick="doPromo(true)">Yes, Promote</button>
     <button onclick="doPromo(false)">No, Keep</button>
 </div>
+<div class="promo-dialog" id="choice-dialog">
+    <h3>Choose move</h3>
+    <p id="choice-text"></p>
+    <div id="choice-buttons" style="display:flex; flex-direction:column; gap:6px; margin-top:8px;"></div>
+    <button onclick="closeChoiceDialog()" style="margin-top:10px; background:#555;">Cancel</button>
+</div>
 
 <script>
 const SIZE = 36;
@@ -1034,23 +1084,39 @@ async function onCellClick(r, c) {
     // Only allow clicks when it's human's turn
     if (boardState.side_to_move !== humanColor) return;
 
-    // Check if clicking a legal target
-    const target = legalMoves.find(m => m.to[0] === r && m.to[1] === c);
-    if (target && selectedSq) {
-        // Check if both promote and non-promote options exist
-        const promoOption = legalMoves.find(m => m.to[0] === r && m.to[1] === c && m.promotion);
-        const noPromoOption = legalMoves.find(m => m.to[0] === r && m.to[1] === c && !m.promotion);
+    // Check if clicking a legal target (including igui target square in m.mid)
+    const matching = selectedSq ? legalMoves.filter(m =>
+        (m.to[0] === r && m.to[1] === c) ||
+        (m.is_igui && m.mid && m.mid[0] === r && m.mid[1] === c)
+    ) : [];
+    if (matching.length > 0 && selectedSq) {
+        // If multiple moves differ by is_igui or mid_sq, show disambiguation dialog
+        const hasSpecialDisambig = matching.length > 1 && (
+            matching.some(m => m.is_igui || m.mid)
+        );
+        if (hasSpecialDisambig) {
+            openChoiceDialog(selectedSq, matching);
+            return;
+        }
+        // Standard promote vs keep check
+        const promoOption = matching.find(m => m.promotion);
+        const noPromoOption = matching.find(m => !m.promotion);
         if (promoOption && noPromoOption) {
-            // Ask user
-            pendingPromo = {from: selectedSq, to: [r, c]};
+            pendingPromo = {
+                from: selectedSq,
+                to: promoOption.to,
+                is_igui: promoOption.is_igui,
+                mid: promoOption.mid || null,
+            };
             const piece = boardState.board[selectedSq[0]][selectedSq[1]];
             document.getElementById('promo-text').textContent =
-                `${piece.name} (${piece.piece}) captures and can promote.`;
+                `${piece.name} (${piece.piece}) can promote.`;
             document.getElementById('promo-dialog').classList.add('show');
             document.getElementById('overlay').classList.add('show');
             return;
         }
-        await makeMove(selectedSq[0], selectedSq[1], r, c, target.promotion);
+        const t = matching[0];
+        await makeMove(selectedSq[0], selectedSq[1], t.to[0], t.to[1], t.promotion, t.is_igui, t.mid || null);
         return;
     }
 
@@ -1092,12 +1158,48 @@ async function showPieceInfo(abbrev) {
     document.getElementById('piece-info-content').innerHTML = html;
 }
 
+function openChoiceDialog(fromSq, options) {
+    const piece = boardState.board[fromSq[0]][fromSq[1]];
+    document.getElementById('choice-text').textContent =
+        `${piece.name} (${piece.piece}) has multiple legal moves for this square:`;
+    const container = document.getElementById('choice-buttons');
+    container.textContent = '';
+    for (const opt of options) {
+        const btn = document.createElement('button');
+        let label;
+        if (opt.is_igui) {
+            const m = opt.mid ? `(${opt.mid[0]},${opt.mid[1]})` : '';
+            label = `Igui: capture ${opt.captured || 'piece'} at ${m} in place`;
+        } else if (opt.mid) {
+            label = `2-step via (${opt.mid[0]},${opt.mid[1]}) to (${opt.to[0]},${opt.to[1]})`;
+        } else {
+            label = `Move to (${opt.to[0]},${opt.to[1]})`;
+        }
+        if (opt.promotion) label += ' [Promote]';
+        btn.textContent = label;
+        btn.onclick = async () => {
+            closeChoiceDialog();
+            await makeMove(fromSq[0], fromSq[1], opt.to[0], opt.to[1],
+                           opt.promotion, opt.is_igui, opt.mid || null);
+        };
+        container.appendChild(btn);
+    }
+    document.getElementById('choice-dialog').classList.add('show');
+    document.getElementById('overlay').classList.add('show');
+}
+
+function closeChoiceDialog() {
+    document.getElementById('choice-dialog').classList.remove('show');
+    document.getElementById('overlay').classList.remove('show');
+}
+
 async function doPromo(yes) {
     document.getElementById('promo-dialog').classList.remove('show');
     document.getElementById('overlay').classList.remove('show');
     if (pendingPromo) {
         await makeMove(pendingPromo.from[0], pendingPromo.from[1],
-                       pendingPromo.to[0], pendingPromo.to[1], yes);
+                       pendingPromo.to[0], pendingPromo.to[1], yes,
+                       pendingPromo.is_igui ?? false, pendingPromo.mid ?? null);
         pendingPromo = null;
     }
 }
@@ -1111,11 +1213,13 @@ function isHumanMode() {
     return mode === 'human_vs_random' || mode === 'human_vs_ai';
 }
 
-async function makeMove(fr, fc, tr, tc, promotion) {
+async function makeMove(fr, fc, tr, tc, promotion, is_igui = false, mid = null) {
+    const payload = {from: [fr, fc], to: [tr, tc], promotion, is_igui};
+    if (mid) payload.mid = mid;
     const res = await fetch('/api/move', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({from: [fr, fc], to: [tr, tc], promotion})
+        body: JSON.stringify(payload)
     });
     const data = await res.json();
     if (data.ok) {

@@ -23,7 +23,14 @@ class Move:
     def __str__(self):
         fr, fc = self.from_sq
         tr, tc = self.to_sq
-        s = f"{_sq_name(fr, fc)}{_sq_name(tr, tc)}"
+        if self.is_igui and self.mid_sq is not None:
+            mr, mc = self.mid_sq
+            s = f"{_sq_name(fr, fc)}!{_sq_name(mr, mc)}"
+        elif self.mid_sq is not None:
+            mr, mc = self.mid_sq
+            s = f"{_sq_name(fr, fc)},{_sq_name(mr, mc)},{_sq_name(tr, tc)}"
+        else:
+            s = f"{_sq_name(fr, fc)}{_sq_name(tr, tc)}"
         if self.promotion:
             s += '+'
         return s

@@ -127,9 +127,12 @@ function handle({method, path, query, body}) {
         if (game.game_over) return {ok: false, error: 'Game is over'};
         const [fr, fc] = body.from, [tr, tc] = body.to;
         const promotion = !!body.promotion;
+        const isIgui = typeof body.is_igui === 'boolean' ? body.is_igui : undefined;
+        const mid = Array.isArray(body.mid) && body.mid.length === 2 ? body.mid : null;
         const side = b.side_to_move === BLACK ? 'Black' : 'White';
         const pname = b.piece_at(fr, fc) ?? '?';
-        if (!b.apply_move(fr, fc, tr, tc, promotion)) return {ok: false, error: 'Illegal move'};
+        const ok = b.apply_move_ext(fr, fc, tr, tc, promotion, isIgui, mid ? mid[0] : undefined, mid ? mid[1] : undefined);
+        if (!ok) return {ok: false, error: 'Illegal move'};
         game.half_move += 1;
         return game.finishMove(side, pname, fr, fc, tr, tc, promotion);
     }
@@ -140,9 +143,9 @@ function handle({method, path, query, body}) {
         const side = b.side_to_move === BLACK ? 'Black' : 'White';
         let mv, searchMs = 0;
         if (depth === 0) {
-            mv = JSON.parse(b.random_move_json());
+            mv = JSON.parse(b.random_move_ext_json());
         } else {
-            const res = JSON.parse(b.search_json(depth, timeLimit));
+            const res = JSON.parse(b.search_ext_json(depth, timeLimit));
             mv = res.move;
             searchMs = res.time_ms;
         }
@@ -151,9 +154,14 @@ function handle({method, path, query, body}) {
             game.move_log.push('No legal moves - stalemate');
             return {ok: false, error: 'No legal moves'};
         }
-        const [fr, fc, tr, tc, promotion] = mv;
+        const [fr, fc] = mv.from, [tr, tc] = mv.to;
+        const promotion = !!mv.promotion;
+        const isIgui = !!mv.is_igui;
+        const mid = Array.isArray(mv.mid) ? mv.mid : null;
         const pname = b.piece_at(fr, fc) ?? '?';
-        b.apply_move(fr, fc, tr, tc, promotion);
+        if (!b.apply_move_ext(fr, fc, tr, tc, promotion, isIgui, mid ? mid[0] : undefined, mid ? mid[1] : undefined)) {
+            return {ok: false, error: 'Failed to apply AI move'};
+        }
         game.half_move += 1;
         const depthS = depth > 0 ? ` d${depth}` : '';
         const timeS = searchMs ? ` ${searchMs}ms` : '';
