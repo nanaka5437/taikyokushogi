@@ -148,6 +148,9 @@ def _gen_hooks(board, r, c, piece, color, movement, moves):
             # Now try turning 90 degrees at this point
             if hook_type == 'orth':
                 turn_dirs = [E, W] if d in (N, S) else [N, S]
+            elif hook_type == 'fdiag':
+                # Peacock: both legs of the hook stay on forward diagonals
+                turn_dirs = [NW] if d == NE else [NE]
             else:
                 turn_dirs_map = {
                     NE: [NW, SE], SE: [NE, SW],

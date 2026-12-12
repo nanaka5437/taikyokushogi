@@ -198,7 +198,14 @@ fn gen_hooks(board: &Board, sq: usize, pt: u16, color: u8, mv: &Movement,
                 Some(HookType::Orthogonal) => {
                     if d == N || d == S { vec![E, W] } else { vec![N, S] }
                 }
-                Some(HookType::Diagonal) | Some(HookType::ForwardDiagonal) => {
+                // Peacock: both legs of the hook stay on forward diagonals
+                Some(HookType::ForwardDiagonal) => {
+                    match d {
+                        NE => vec![NW], NW => vec![NE],
+                        _ => vec![],
+                    }
+                }
+                Some(HookType::Diagonal) => {
                     match d {
                         NE => vec![NW, SE], SE => vec![NE, SW],
                         SW => vec![SE, NW], NW => vec![NE, SW],
