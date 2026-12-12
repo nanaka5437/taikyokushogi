@@ -25,10 +25,11 @@ crate-type = ["lib", "cdylib"]
 [features]
 default = []
 python = ["dep:pyo3"]
+extension-module = ["python", "pyo3/extension-module"]
 wasm = ["dep:wasm-bindgen", "dep:serde_json"]
 
 [dependencies]
-pyo3 = { version = "0.24", features = ["extension-module"], optional = true }
+pyo3 = { version = "0.24", optional = true }
 rand = "0.8"
 wasm-bindgen = { version = "0.2", optional = true }
 serde_json = { version = "1", optional = true }

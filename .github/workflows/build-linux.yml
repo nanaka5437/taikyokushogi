@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write   # Releaseの作成・アセット添付に必要
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-22.04   # 古めのglibcで広い互換性を確保
