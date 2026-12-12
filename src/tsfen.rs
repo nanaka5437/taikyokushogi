@@ -26,15 +26,27 @@ pub fn to_tsfen(board: &Board) -> String {
 
 /// Parse a TSFEN string into a Board. Returns `Err` with a message on failure.
 pub fn from_tsfen(tsfen: &str) -> Result<Board, String> {
-    let parts: Vec<&str> = tsfen.trim().splitn(3, ' ').collect();
-    let rank_str = parts.first().ok_or("empty TSFEN")?;
+    let parts: Vec<&str> = tsfen.split_whitespace().collect();
+    let rank_str = parts.first().copied().ok_or_else(|| "empty TSFEN".to_string())?;
     let side = parts.get(1).copied().unwrap_or("b");
-    let move_num: u32 = parts.get(2)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(1);
+    let side_to_move = match side {
+        "b" => BLACK,
+        "w" => WHITE,
+        other => return Err(format!("invalid side to move: '{}'", other)),
+    };
+    let move_num: u32 = match parts.get(2) {
+        Some(s) => {
+            let n: u32 = s.parse().map_err(|_| format!("invalid move number: '{}'", s))?;
+            if n == 0 {
+                return Err("move number must be >= 1".to_string());
+            }
+            n
+        }
+        None => 1,
+    };
 
     let mut board = Board::new();
-    board.side_to_move = if side == "w" { WHITE } else { BLACK };
+    board.side_to_move = side_to_move;
     board.move_number = move_num;
 
     let ranks: Vec<&str> = rank_str.split('/').collect();
@@ -98,7 +110,10 @@ fn decode_rank(board: &mut Board, row: usize, rank_str: &str) -> Result<(), Stri
     let mut col = 0usize;
     let mut i = 0usize;
 
-    while i < n && col < BOARD_SIZE {
+    while i < n {
+        if col >= BOARD_SIZE {
+            return Err(format!("rank {} exceeds {} squares", row, BOARD_SIZE));
+        }
         let ch = bytes[i] as char;
 
         if ch.is_ascii_digit() {
@@ -109,7 +124,12 @@ fn decode_rank(board: &mut Board, row: usize, rank_str: &str) -> Result<(), Stri
             }
             let count: usize = rank_str[start..i].parse()
                 .map_err(|_| format!("invalid number in rank {}", row))?;
-            col += count;
+            if count == 0 {
+                return Err(format!("zero empty count in rank {}", row));
+            }
+            col = col.checked_add(count)
+                .filter(|&c| c <= BOARD_SIZE)
+                .ok_or_else(|| format!("rank {} exceeds {} squares", row, BOARD_SIZE))?;
         } else if ch == '(' {
             // Multi-character abbreviation
             i += 1; // skip '('
@@ -121,25 +141,33 @@ fn decode_rank(board: &mut Board, row: usize, rank_str: &str) -> Result<(), Stri
                 return Err(format!("unclosed parenthesis in rank {}", row));
             }
             let abbrev_raw = &rank_str[start..i];
+            if abbrev_raw.is_empty() {
+                return Err(format!("empty piece token in rank {}", row));
+            }
             i += 1; // skip ')'
 
             let (color, abbrev) = parse_piece_token(abbrev_raw);
-            if let Some(pt) = pieces::find_by_abbrev(&abbrev) {
-                let sq = row * BOARD_SIZE + col;
-                board.cells[sq] = make_cell(pt, color);
-            }
+            let pt = pieces::find_by_abbrev(&abbrev)
+                .ok_or_else(|| format!("unknown piece '{}' in rank {}", abbrev, row))?;
+            let sq = row * BOARD_SIZE + col;
+            board.cells[sq] = make_cell(pt, color);
             col += 1;
-        } else {
+        } else if ch.is_ascii_alphabetic() {
             // Single character piece
             let color = if ch.is_ascii_uppercase() { BLACK } else { WHITE };
             let abbrev = ch.to_ascii_uppercase().to_string();
-            if let Some(pt) = pieces::find_by_abbrev(&abbrev) {
-                let sq = row * BOARD_SIZE + col;
-                board.cells[sq] = make_cell(pt, color);
-            }
+            let pt = pieces::find_by_abbrev(&abbrev)
+                .ok_or_else(|| format!("unknown piece '{}' in rank {}", abbrev, row))?;
+            let sq = row * BOARD_SIZE + col;
+            board.cells[sq] = make_cell(pt, color);
             col += 1;
             i += 1;
+        } else {
+            return Err(format!("unexpected character '{}' in rank {}", ch, row));
         }
+    }
+    if col != BOARD_SIZE {
+        return Err(format!("rank {} has {} squares, expected {}", row, col, BOARD_SIZE));
     }
     Ok(())
 }

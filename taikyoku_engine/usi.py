@@ -17,6 +17,7 @@ class USIHandler:
         self.board = TaikyokuBoard()
         self.board.setup_initial()
         self.debug = False
+        self.default_depth = 1
 
     def run(self):
         """Main USI loop: read commands from stdin, write responses to stdout."""
@@ -36,6 +37,8 @@ class USIHandler:
                 self._cmd_usi()
             elif cmd == 'isready':
                 self._cmd_isready()
+            elif cmd == 'setoption':
+                self._cmd_setoption(parts[1:])
             elif cmd == 'usinewgame':
                 self._cmd_newgame()
             elif cmd == 'position':
@@ -53,7 +56,11 @@ class USIHandler:
             elif cmd == 'tsfen':
                 self._cmd_tsfen()
             elif cmd == 'perft':
-                depth = int(parts[1]) if len(parts) > 1 else 1
+                try:
+                    depth = int(parts[1]) if len(parts) > 1 else 1
+                except ValueError:
+                    self._send("info string invalid perft depth")
+                    continue
                 self._cmd_perft(depth)
 
     def _send(self, msg):
@@ -68,6 +75,25 @@ class USIHandler:
     def _cmd_isready(self):
         self._send("readyok")
 
+    def _cmd_setoption(self, args):
+        # Format: setoption name <Name> [value <Value>]
+        if 'name' not in args:
+            return
+        name_idx = args.index('name') + 1
+        if 'value' in args[name_idx:]:
+            val_idx = args.index('value', name_idx)
+            opt_name = ' '.join(args[name_idx:val_idx]).strip().lower()
+            opt_val = ' '.join(args[val_idx + 1:]).strip()
+        else:
+            opt_name = ' '.join(args[name_idx:]).strip().lower()
+            opt_val = ''
+        if opt_name == 'depth':
+            try:
+                d = int(opt_val)
+                self.default_depth = max(1, min(10, d))
+            except ValueError:
+                self._send(f"info string invalid Depth value: {opt_val}")
+
     def _cmd_newgame(self):
         self.board = TaikyokuBoard()
         self.board.setup_initial()
@@ -80,7 +106,7 @@ class USIHandler:
             self.board = TaikyokuBoard()
             self.board.setup_initial()
             moves_idx = 1
-        elif args[0] == 'tsfen':
+        elif args[0] in ('tsfen', 'sfen'):
             # Find the 'moves' keyword to split TSFEN from moves
             moves_idx = len(args)
             for i, a in enumerate(args[1:], 1):
@@ -88,7 +114,11 @@ class USIHandler:
                     moves_idx = i
                     break
             tsfen_str = ' '.join(args[1:moves_idx])
-            self.board = from_tsfen(tsfen_str)
+            try:
+                self.board = from_tsfen(tsfen_str)
+            except ValueError as exc:
+                self._send(f"info string invalid tsfen: {exc}")
+                return
         else:
             return
 
@@ -100,18 +130,38 @@ class USIHandler:
                     self.board.apply_move(move)
 
     def _cmd_go(self, args):
-        depth = 1
+        depth = self.default_depth
         time_limit = 0  # ms
+        btime = wtime = byoyomi = 0
 
         i = 0
         while i < len(args):
-            if args[i] == 'depth' and i + 1 < len(args):
-                depth = int(args[i + 1])
+            tok = args[i]
+            if tok == 'depth' and i + 1 < len(args):
+                try:
+                    depth = max(1, int(args[i + 1]))
+                except ValueError:
+                    pass
                 i += 2
-            elif args[i] == 'movetime' and i + 1 < len(args):
-                time_limit = int(args[i + 1])
+            elif tok == 'movetime' and i + 1 < len(args):
+                try:
+                    time_limit = max(0, int(args[i + 1]))
+                except ValueError:
+                    pass
                 i += 2
-            elif args[i] == 'random':
+            elif tok in ('btime', 'wtime', 'byoyomi') and i + 1 < len(args):
+                try:
+                    val = max(0, int(args[i + 1]))
+                    if tok == 'btime':
+                        btime = val
+                    elif tok == 'wtime':
+                        wtime = val
+                    else:
+                        byoyomi = val
+                except ValueError:
+                    pass
+                i += 2
+            elif tok == 'random':
                 # Play random move
                 move = choose_random_move(self.board)
                 if move:
@@ -121,6 +171,13 @@ class USIHandler:
                 return
             else:
                 i += 1
+
+        if time_limit == 0 and (btime > 0 or wtime > 0 or byoyomi > 0):
+            rem = btime if self.board.side_to_move == 0 else wtime
+            if rem > 0:
+                time_limit = max(100, rem // 40 + byoyomi)
+            elif byoyomi > 0:
+                time_limit = byoyomi
 
         result = search(self.board, depth=depth, time_limit_ms=time_limit)
         if result.best_move:
@@ -202,11 +259,4 @@ def _parse_move_str(move_str, board):
         if m.from_sq == (fr, fc) and m.to_sq == (tr, tc) and m.promotion == promo:
             return m
 
-    # Fallback: create a basic move
-    target = board.at(tr, tc)
-    return Move(
-        from_sq=(fr, fc), to_sq=(tr, tc),
-        promotion=promo,
-        captured=target[0] if target else None,
-        captured_color=target[1] if target else None,
-    )
+    return None

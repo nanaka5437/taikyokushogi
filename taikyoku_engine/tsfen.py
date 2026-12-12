@@ -27,9 +27,21 @@ def to_tsfen(board: TaikyokuBoard) -> str:
 def from_tsfen(tsfen: str) -> TaikyokuBoard:
     """Parse TSFEN string into a TaikyokuBoard."""
     parts = tsfen.strip().split()
+    if not parts:
+        raise ValueError("Empty TSFEN string")
     rank_str = parts[0]
     side = parts[1] if len(parts) > 1 else 'b'
-    move_num = int(parts[2]) if len(parts) > 2 else 1
+    if side not in ('b', 'w'):
+        raise ValueError(f"Invalid side to move: {side!r}")
+    if len(parts) > 2:
+        try:
+            move_num = int(parts[2])
+        except ValueError as exc:
+            raise ValueError(f"Invalid move number: {parts[2]!r}") from exc
+        if move_num < 1:
+            raise ValueError(f"Move number must be >= 1, got {move_num}")
+    else:
+        move_num = 1
 
     board = TaikyokuBoard()
     board.side_to_move = BLACK if side == 'b' else WHITE
@@ -92,7 +104,9 @@ def _decode_rank(board, row, rank_str):
     i = 0
     n = len(rank_str)
 
-    while i < n and col < BOARD_SIZE:
+    while i < n:
+        if col >= BOARD_SIZE:
+            raise ValueError(f"Rank {row} exceeds {BOARD_SIZE} squares")
         ch = rank_str[i]
 
         if ch.isdigit():
@@ -101,7 +115,10 @@ def _decode_rank(board, row, rank_str):
             while i < n and rank_str[i].isdigit():
                 num_str += rank_str[i]
                 i += 1
-            col += int(num_str)
+            count = int(num_str)
+            if count <= 0 or col + count > BOARD_SIZE:
+                raise ValueError(f"Invalid empty count {count} in rank {row}")
+            col += count
 
         elif ch == '(':
             # Multi-character piece abbreviation
@@ -110,28 +127,37 @@ def _decode_rank(board, row, rank_str):
             while i < n and rank_str[i] != ')':
                 abbrev += rank_str[i]
                 i += 1
+            if i >= n:
+                raise ValueError(f"Unclosed parenthesis in rank {row}")
+            if not abbrev:
+                raise ValueError(f"Empty piece token in rank {row}")
             i += 1  # skip ')'
 
-            # Determine color from case
-            if abbrev[0].isupper() or (abbrev.startswith('+') and len(abbrev) > 1 and abbrev[1].isupper()):
-                color = BLACK
-                piece = abbrev.upper()
-            else:
-                color = WHITE
-                piece = abbrev.upper()
+            # Determine color from first alphabetic character
+            first_alpha = next((c for c in abbrev if c.isalpha()), None)
+            if first_alpha is None:
+                raise ValueError(f"Invalid piece token {abbrev!r} in rank {row}")
+            color = BLACK if first_alpha.isupper() else WHITE
+            piece = abbrev.upper()
+            if piece not in PIECE_NAME:
+                raise ValueError(f"Unknown piece {piece!r} in rank {row}")
 
             board.set_piece(row, col, piece, color)
             col += 1
 
-        else:
+        elif ch.isalpha():
             # Single character piece
-            if ch.isupper():
-                color = BLACK
-                piece = ch
-            else:
-                color = WHITE
-                piece = ch.upper()
+            color = BLACK if ch.isupper() else WHITE
+            piece = ch.upper()
+            if piece not in PIECE_NAME:
+                raise ValueError(f"Unknown piece {piece!r} in rank {row}")
 
             board.set_piece(row, col, piece, color)
             col += 1
             i += 1
+
+        else:
+            raise ValueError(f"Unexpected character {ch!r} in rank {row}")
+
+    if col != BOARD_SIZE:
+        raise ValueError(f"Rank {row} has {col} squares, expected {BOARD_SIZE}")
