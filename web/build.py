@@ -33,23 +33,41 @@ def extract_html():
     return html
 
 
+def _validate_out_dir(out: Path):
+    """Refuse to overwrite the repository root, any ancestor directory, or filesystem root."""
+    if out == out.parent or out == ROOT or out in ROOT.parents:
+        sys.exit(f'Refusing unsafe output directory: {out}')
+
+
 def main():
     out = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / 'site'
-    if out.exists():
-        shutil.rmtree(out)
-    out.mkdir(parents=True)
+    _validate_out_dir(out)
 
-    subprocess.run(
-        ['wasm-pack', 'build', '--target', 'web', '--release', '--no-pack',
-         '--out-dir', str(out / 'pkg'), str(ROOT), '--', '--features', 'wasm'],
-        check=True,
-    )
-    (out / 'pkg' / '.gitignore').unlink(missing_ok=True)
+    staging = out.parent / f'.{out.name}.staging'
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir(parents=True)
 
-    (out / 'index.html').write_text(extract_html(), encoding='utf-8')
-    for name in ('api-shim.js', 'engine-worker.js'):
-        shutil.copy(WEB / name, out / name)
-    (out / '.nojekyll').touch()
+    try:
+        subprocess.run(
+            ['wasm-pack', 'build', '--target', 'web', '--release', '--no-pack',
+             '--out-dir', str(staging / 'pkg'), str(ROOT), '--', '--features', 'wasm'],
+            check=True,
+        )
+        (staging / 'pkg' / '.gitignore').unlink(missing_ok=True)
+
+        (staging / 'index.html').write_text(extract_html(), encoding='utf-8')
+        for name in ('api-shim.js', 'engine-worker.js'):
+            shutil.copy(WEB / name, staging / name)
+        (staging / '.nojekyll').touch()
+
+        if out.exists():
+            shutil.rmtree(out)
+        staging.rename(out)
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+
     print(f'Built static site in {out}')
 
 
