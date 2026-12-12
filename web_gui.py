@@ -226,13 +226,32 @@ def find_matching_move(board, fr, fc, tr, tc, promotion=False, is_igui=None, mid
 # ============================================================
 # HTTP Handler
 # ============================================================
+_LOCAL_HOSTS = ('localhost', '127.0.0.1', '::1')
+
+
+def _is_local_origin(origin):
+    """True only for http(s)://localhost, 127.0.0.1 or [::1] (any port).
+
+    Compares the parsed hostname exactly, so look-alikes such as
+    http://localhost.evil.example are rejected.
+    """
+    if not origin:
+        return False
+    try:
+        parsed = urlparse(origin)
+        parsed.port  # raises ValueError on a malformed port
+    except ValueError:
+        return False
+    return parsed.scheme in ('http', 'https') and parsed.hostname in _LOCAL_HOSTS
+
+
 class GameHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass  # Suppress request logging
 
     def _send_cors_if_local(self):
         origin = self.headers.get('Origin', '')
-        if origin.startswith(('http://127.0.0.1:', 'http://localhost:', 'http://127.0.0.1', 'http://localhost')):
+        if _is_local_origin(origin):
             self.send_header('Access-Control-Allow-Origin', origin)
             self.send_header('Vary', 'Origin')
 
@@ -1173,6 +1192,7 @@ function cancelPendingAi() {
 function closePromoDialog() {
     pendingPromo = null;
     document.getElementById('promo-dialog').classList.remove('show');
+    document.getElementById('choice-dialog').classList.remove('show');
     document.getElementById('overlay').classList.remove('show');
 }
 
@@ -1199,9 +1219,11 @@ async function onCellClick(r, c) {
     if (boardState.side_to_move !== humanColor) return;
 
     // Check if clicking a legal target (including igui target square in m.mid)
-    const matching = selectedSq ? legalMoves.filter(m =>
-        (m.to[0] === r && m.to[1] === c) ||
-        (m.is_igui && m.mid && m.mid[0] === r && m.mid[1] === c)
+    // Igui moves have to == from, so match them only by their target (mid) square;
+    // otherwise clicking the selected piece itself would trigger an igui capture.
+    const matching = selectedSq ? legalMoves.filter(m => m.is_igui
+        ? (m.mid && m.mid[0] === r && m.mid[1] === c)
+        : (m.to[0] === r && m.to[1] === c)
     ) : [];
     if (matching.length > 0 && selectedSq) {
         // If multiple moves differ by is_igui or mid_sq, show disambiguation dialog
