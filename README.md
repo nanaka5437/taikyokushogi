@@ -63,7 +63,7 @@ Each side's 402 pieces occupy 12 ranks. Black occupies the bottom of the board (
 
 An HTML5 version runs entirely in your browser — nothing to install:
 
-**https://nanamitm.github.io/taikyokushogi/**
+**https://nanaka5437.github.io/taikyokushogi/**
 
 The Rust engine is compiled to WebAssembly and runs in a Web Worker, so the page stays responsive while the AI is thinking. It is deployed to GitHub Pages by the [Pages workflow](.github/workflows/pages.yml) on every push to `main`. AI search is somewhat slower than the native build, so it may reach a shallower depth within the same time limit.
 
